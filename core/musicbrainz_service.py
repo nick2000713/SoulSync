@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from utils.logging_config import get_logger
 from core.various_artists_ids import VARIOUS_ARTISTS_IDS
+from core.matching.recording_length import same_length
 from core.musicbrainz_client import MusicBrainzClient
 from core.worker_utils import catalog_overlap_score, pick_artist_by_catalog
 from database.music_database import MusicDatabase
@@ -26,13 +27,15 @@ _UNSET = object()
 # are ambiguous, so they get one retry rather than standing forever.
 _NO_ALIASES = {'aliases': [], 'resolved': True}
 
-# #1509 — recording-match duration gate. A legit recording-vs-file length
-# difference (encoder padding, silence trims, remaster drift) is a few
-# seconds; a same-titled recording by a different band — the reported class —
-# is typically tens of seconds off (61s in the report). The gate only fires
-# on a numeric MB `length`; a candidate with no length is not punished for
-# missing data.
-RECORDING_DURATION_TOLERANCE_MS = 30_000
+
+def _another_length(recording: Any, duration_ms: Optional[int]) -> bool:
+    """is this recording another cut than the file (#1509)? by the library's one
+    rule for lengths. 30 s used to be allowed here, and the single, the album
+    cut and the extended one of a song are closer than that. a length nobody
+    knows says nothing"""
+    length = recording.get('length') if isinstance(recording, dict) else None
+    return same_length(length, duration_ms) is False
+
 
 # #1705 — a featuring credit in a title ("Rather Be (feat. Jess Glynne)")
 # is part of the CREDIT, not of the MusicBrainz title: MB files that
@@ -1076,9 +1079,9 @@ class MusicBrainzService:
         name-based pass a candidate is skipped unless one of its credited
         artists carries the known identity; the artist-pinned pass is not
         gated (its ``arid:`` query already constrained identity server-side).
-        When ``duration_ms`` is given, a candidate whose MB ``length`` is
-        further off than RECORDING_DURATION_TOLERANCE_MS is a different
-        recording wearing the same title and is skipped too (both passes).
+        When ``duration_ms`` is given, a candidate of another length
+        (``_another_length``) is a different recording wearing the same
+        title and is skipped too (both passes).
 
         Returns (best_match, best_confidence).
         """
@@ -1147,22 +1150,10 @@ class MusicBrainzService:
                     )
                     continue
 
-            # #1509 — duration gate: a candidate whose length is far from the
-            # file's is a different recording wearing the same title
-            # (209s vs 270s in the report). Only fires on a numeric MB
-            # length.
-            if duration_ms:
-                try:
-                    mb_length = int(result.get('length') or 0)
-                except (TypeError, ValueError):
-                    mb_length = 0
-                if mb_length > 0 and abs(mb_length - duration_ms) > RECORDING_DURATION_TOLERANCE_MS:
-                    logger.debug(
-                        f"Recording '{mb_title}' rejected: length {mb_length}ms "
-                        f"is further than {RECORDING_DURATION_TOLERANCE_MS}ms "
-                        f"from the file's {duration_ms}ms"
-                    )
-                    continue
+            if _another_length(result, duration_ms):
+                logger.debug("Recording '%s' rejected: %s ms, the file has %s ms",
+                             mb_title, result.get('length'), duration_ms)
+                continue
 
             # If we have artist info, check artist match too
             artist_bonus = 0
@@ -1440,13 +1431,8 @@ class MusicBrainzService:
                 if not any(self._calculate_similarity(artist_name, credited) > 0.7
                            for credited in credit_names):
                     continue
-            if duration_ms:
-                try:
-                    mb_length = int(result.get('length') or 0)
-                except (TypeError, ValueError):
-                    mb_length = 0
-                if mb_length > 0 and abs(mb_length - duration_ms) > RECORDING_DURATION_TOLERANCE_MS:
-                    continue
+            if _another_length(result, duration_ms):
+                continue
             survivors.append(result)
 
         if len(survivors) > 1 and featured:
@@ -1485,9 +1471,9 @@ class MusicBrainzService:
                 name-only cached miss can never be served to an
                 identity-pinned lookup.
             duration_ms: The file's duration in milliseconds, when known.
-                Candidates whose MusicBrainz `length` is further off than
-                RECORDING_DURATION_TOLERANCE_MS are rejected as a different
-                recording wearing the same title.
+                Candidates of another length (`_another_length`) are rejected
+                as a different recording wearing the same title, one from the
+                cache too: its key knows no length.
             isrc: The file's ISRC, when the caller knows it (a library
                 track's stored ISRC, the downloaded file's embedded
                 TSRC/ISRC tag, a source's per-track ISRC) — see
@@ -1531,7 +1517,8 @@ class MusicBrainzService:
 
         # Check cache first
         cached = self._check_cache('recording', track_name, cache_artist_name)
-        if cached and not _is_pre_feat_fix_miss(cached, track_name):
+        if (cached and not _is_pre_feat_fix_miss(cached, track_name)
+                and not _another_length(cached.get('metadata'), duration_ms)):
             logger.debug(f"Cache hit for recording '{track_name}'")
             cached_metadata = cached.get('metadata')
             return {
