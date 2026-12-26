@@ -542,11 +542,6 @@ def _record_decision(deps, task_id, pool, outcome, track, profile_id, merge=Fals
 # (L2-003), so only genuinely terminal, successful owners count.
 _SIBLING_OWNED_STATUSES = frozenset({'completed', 'already_owned'})
 
-# Two runs of the same song rarely differ by more than tagging jitter; a gap
-# this large means the sibling is a different recording (radio edit, live
-# version, extended mix) and must not be deduped away.
-_DEDUP_DURATION_TOLERANCE_MS = 5000
-
 
 def _dedup_provider_identity(track_info: Any) -> Optional[tuple]:
     """``(namespace, id)`` naming the exact recording, or ``None``.
@@ -629,9 +624,10 @@ def _same_recording(mine: Any, theirs: Any) -> bool:
     if track_info_identity(mine) != track_info_identity(theirs):
         return False
 
-    mine_ms = _dedup_int(mine, 'duration_ms')
-    theirs_ms = _dedup_int(theirs, 'duration_ms')
-    if mine_ms and theirs_ms and abs(mine_ms - theirs_ms) > _DEDUP_DURATION_TOLERANCE_MS:
+    # another length is a different recording (radio edit, live version,
+    # extended mix) and must not be deduped away
+    from core.matching.recording_length import durations_compatible
+    if not durations_compatible(_dedup_int(mine, 'duration_ms'), _dedup_int(theirs, 'duration_ms')):
         return False
 
     for key in ('disc_number', 'track_number'):
