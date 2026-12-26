@@ -31,7 +31,6 @@ from typing import Any, Callable, List, Optional, Tuple
 from core.library2.provider_ids import (
     external_id_sql, normalize_provider_name, parse_external_ids,
 )
-from core.worker_utils import ARTIST_NAME_MATCH_THRESHOLD, artist_name_matches, normalize_artist_name
 from utils.logging_config import get_logger
 
 logger = get_logger("library2.worker_support")
@@ -411,122 +410,6 @@ def honor_stored_match(db, *, entity_type: str, entity_id: Any, service: str,
     logger.info("[%s] Honored stored match: %s #%s → %s=%s",
                 log_prefix or service, entity, entity_id, service, stored)
     return MATCHED
-
-
-def provider_id_conflict(conn, service: str, provider_id: Any, artist_id: Any,
-                         artist_name: str) -> Optional[str]:
-    """Name of a differently-named lib2 artist already holding ``provider_id``.
-
-    A same-named holder is not a conflict: the same artist reached through two
-    provider identities legitimately shares an id, and rejecting that would block
-    ordinary re-matching. Only a different artist holding it is the corruption
-    this guards against.
-
-    Narrowed in SQL, and indexed. Twelve workers call this on every artist
-    match; reading the whole table to filter in Python made each match cost a
-    scan plus a materialized ``external_ids`` per artist. The predicate is a
-    superset of what ``_ids`` accepts — a promoted column and the JSON both
-    count as a hit — so ``_ids`` still decides, over the handful of rows the
-    two indexes return.
-    """
-    service = normalize_provider_name(service)
-    if not service:
-        return None
-    wanted = str(provider_id or "").strip()
-    if not wanted:
-        return None
-    try:
-        json_id = external_id_sql("external_ids", service)
-    except ValueError:
-        return None
-    column = _PROMOTED.get(service)
-    holds = f"{json_id} = ?"
-    params: List[Any] = [artist_id, wanted]
-    if column:
-        # Both halves are indexed (`idx_lib2_artists_<service>` and the matching
-        # `idx_lib2_artists_ext_<service>`), so SQLite resolves this as a
-        # MULTI-INDEX OR rather than scanning.
-        holds = f"{column} = ? OR {holds}"
-        params.insert(1, wanted)
-    try:
-        rows = conn.execute(
-            "SELECT id, name, spotify_id, musicbrainz_id, external_ids "
-            f"FROM lib2_artists WHERE id <> ? AND ({holds})", params).fetchall()
-    except Exception as exc:
-        logger.debug("provider_id_conflict(%s=%s) failed: %s", service, wanted, exc)
-        return None
-    for row in rows:
-        if _ids(row, service) != wanted:
-            continue
-        other = row["name"]
-        if normalize_artist_name(artist_name) != normalize_artist_name(other):
-            return other
-    return None
-
-
-def accept_artist_match(conn, service: str, provider_id: Any, artist_id: Any,
-                        query_name: str, result_name: str,
-                        threshold: float = ARTIST_NAME_MATCH_THRESHOLD) -> tuple:
-    """Whether to store ``provider_id`` on this artist — ``(ok, reason)``.
-
-    The single gate every worker's artist match passes through. Accepts only when
-    the provider's name matches the library artist at or above ``threshold`` and
-    the id is not already claimed by a differently-named artist. ``reason``
-    explains a rejection, for the worker's debug log.
-    """
-    if not artist_name_matches(query_name, result_name, threshold):
-        return False, (
-            f"name mismatch '{query_name}' vs '{result_name}' (< {threshold})")
-    conflict = provider_id_conflict(conn, service, provider_id, artist_id, query_name)
-    if conflict:
-        return False, (
-            f"{service} id {provider_id} already claimed by '{conflict}' — "
-            f"skipping to avoid a shared/duplicate id")
-    return True, ""
-
-
-def parent_artist_id(conn, entity_type: str, entity_id: Any) -> Optional[int]:
-    """The lib2 artist that owns an album or track.
-
-    A track's artist is two joins away in lib2 — track → album → primary artist —
-    where legacy carried ``tracks.artist_id`` on the row itself.
-    """
-    sql = {
-        "album": "SELECT primary_artist_id FROM lib2_albums WHERE id=?",
-        "track": ("SELECT al.primary_artist_id FROM lib2_tracks t "
-                  "JOIN lib2_albums al ON al.id=t.album_id WHERE t.id=?"),
-    }.get(entity_type)
-    if not sql:
-        return None
-    row = conn.execute(sql, (entity_id,)).fetchone()
-    return row[0] if row else None
-
-
-def refresh_artist_by_id(worker: Any, artist_id: Any, name: str, fetch: Callable[[str], Any]) -> bool:
-    """An artist who has an id already: a playlist import knows it. False when
-    there is none and the caller searches.
-
-    the workers called such an artist done without ever asking, so the source
-    that knew them best was the one whose picture and genres they never got
-    (#3027). the id itself is sure, so no answer is no failure: the albums of
-    an artist wait for them to be matched.
-    """
-    stored = worker._get_existing_id("artist", artist_id)
-    if not stored:
-        return False
-    try:
-        data = fetch(stored)
-    except Exception as exc:  # noqa: BLE001 - the id is all it needs
-        logger.debug("artist '%s' not read by the stored id %s: %s", name, stored, exc)
-        data = None
-    if data:
-        # a source can answer with another id for the same artist
-        worker._update_artist(artist_id, {**data, "id": stored} if isinstance(data, dict) else data)
-        worker.stats["matched"] += 1
-    else:
-        worker._mark_status("artist", artist_id, "matched")
-    return True
-
 
 
 __all__ = [
