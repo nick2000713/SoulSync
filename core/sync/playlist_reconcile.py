@@ -56,7 +56,6 @@ _ARTIST_AGREE_THRESHOLD = 0.6
 # aliases and channel names), equal-length recordings are accepted as the
 # same track — but reported below 1.0, because it is a corroborated guess,
 # not a certainty.
-_DURATION_TOLERANCE_MS = 5000
 _DURATION_RESCUE_CONFIDENCE = 0.9
 
 _FEAT_RE = re.compile(r'\s*[\(\[](?:feat|ft)\.?[^\)\]]*[\)\]]', re.IGNORECASE)
@@ -126,14 +125,8 @@ def _artists_agree(src_artist: str, svr_artist: str) -> bool:
 def _durations_agree(src_ms: Any, svr_ms: Any) -> bool:
     """True only when BOTH durations are known and within tolerance —
     an unknown duration corroborates nothing."""
-    try:
-        a = int(src_ms or 0)
-        b = int(svr_ms or 0)
-    except (TypeError, ValueError):
-        return False
-    if a <= 0 or b <= 0:
-        return False
-    return abs(a - b) <= _DURATION_TOLERANCE_MS
+    from core.matching.recording_length import same_length
+    return same_length(src_ms, svr_ms) is True
 
 
 def _resolved_artist(src: Dict[str, Any]) -> str:

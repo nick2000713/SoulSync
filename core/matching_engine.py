@@ -646,8 +646,8 @@ class MusicMatchingEngine:
         if not duration1 or not duration2:
             return 0.5 # Neutral score if a duration is missing
         
-        # Allow a 5-second tolerance (5000 ms)
-        if abs(duration1 - duration2) <= 5000:
+        from core.matching.recording_length import same_length
+        if same_length(duration1, duration2):
             return 1.0
         
         diff_ratio = abs(duration1 - duration2) / max(duration1, duration2)

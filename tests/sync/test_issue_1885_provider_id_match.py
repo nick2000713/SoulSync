@@ -226,9 +226,9 @@ def test_feat_and_remaster_suffixes_do_not_block_corroboration():
 
 
 def test_duration_tolerance_boundary():
-    db = _FakeDb(_row(duration=202_000))  # exactly 2s over — within tolerance
+    db = _FakeDb(_row(duration=203_000))  # the most one recording is apart
     assert provider_id_library_match(db, _track(), "soulsync") is not None
-    db2 = _FakeDb(_row(duration=202_001))  # 1ms past it — a different edit
+    db2 = _FakeDb(_row(duration=203_001))  # 1ms past it — a different edit
     assert provider_id_library_match(db2, _track(), "soulsync") is None
 
 
@@ -341,17 +341,17 @@ def _db_only_fake(provider_row):
     return db
 
 
-def test_durations_agree_ms_semantics_are_pinned():
-    from core.sync.provider_match import durations_agree_ms
-    assert durations_agree_ms(200_000, 201_999)
-    assert not durations_agree_ms(200_000, 202_001)
+def test_durations_agree_semantics_are_pinned():
+    from core.sync.provider_match import durations_compatible
+    assert durations_compatible(200_000, 202_999)
+    assert not durations_compatible(200_000, 203_001)
     # A numeric string counts as its number.
-    assert durations_agree_ms("200500", 200_000)
+    assert durations_compatible("200500", 200_000)
     # Anything not a positive finite number is unknown == agrees:
     # None, bool, non-numeric, zero/negative, NaN, inf.
     for unknown in (None, True, "abc", 0, -5, float("nan"), float("inf")):
-        assert durations_agree_ms(unknown, 200_000), unknown
-        assert durations_agree_ms(200_000, unknown), unknown
+        assert durations_compatible(unknown, 200_000), unknown
+        assert durations_compatible(200_000, unknown), unknown
 
 
 def test_provider_match_rejected_with_only_the_lenient_getter():
