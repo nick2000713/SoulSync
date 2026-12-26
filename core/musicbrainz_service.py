@@ -1445,6 +1445,11 @@ class MusicBrainzService:
             if len(featured_survivors) == 1:
                 survivors = featured_survivors
 
+        if len(survivors) > 1 and duration_ms and all(result.get('length') for result in survivors):
+            # MusicBrainz lists some recordings twice under one code: each is
+            # this file's, and the closest is closer than a search by name
+            survivors = [min(survivors, key=lambda result: abs(result['length'] - duration_ms))]
+
         if len(survivors) != 1:
             if survivors:
                 logger.debug(
@@ -1580,21 +1585,15 @@ class MusicBrainzService:
                     'cached': False
                 }
 
-            # #1705 — rung order is deliberate about MusicBrainz call
-            # budget (every call is rate-limited): a feat.-titled track
-            # asks the ISRC rung FIRST, because its name searches are
-            # the ones that structurally miss — that is the reported
-            # case, answered outright when the ISRC resolves. A plain
-            # title keeps today's behaviour and pays for the ISRC
-            # lookup only when the name chain could not reach the bar,
-            # where the exact identifier can still separate masters the
-            # name search scored but could not accept.
-            isrc_tried = False
-            if isrc_code and featured_names:
-                isrc_tried = True
-                isrc_match = _isrc_rung()
-                if isrc_match:
-                    return _accept_isrc(isrc_match)
+            # the file's own code first, whatever the title looks like: it
+            # names the recording, a title and an artist only name the song.
+            # "Toxicity" is there ten times, live takes and other masters of
+            # the same length included. it used to be asked for feat. titles
+            # and after a miss alone, to save requests (#1705). a hit costs
+            # the one request the name search would have cost.
+            isrc_match = _isrc_rung()
+            if isrc_match:
+                return _accept_isrc(isrc_match)
 
             best_match, best_confidence, saw_results = self._search_recording_chain(
                 track_name, artist_name, artist_mbid=artist_mbid,
@@ -1624,11 +1623,6 @@ class MusicBrainzService:
                     saw_results = saw_results or alt_saw
                     if alt_match and alt_confidence > best_confidence:
                         best_match, best_confidence = alt_match, alt_confidence
-
-            if best_confidence < 70 and isrc_code and not isrc_tried:
-                isrc_match = _isrc_rung()
-                if isrc_match:
-                    return _accept_isrc(isrc_match)
 
             if not best_match:
                 # `saw_results` (either chain's strict search) tells
