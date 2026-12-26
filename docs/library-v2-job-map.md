@@ -462,7 +462,8 @@ answers, so each waits for a decision with the credit scan's numbers.
 ### Metadata Check
 
 Run **Metadata Check** from the Tools job list under **Tags & metadata**. It
-asks no provider and opens no file. Three kinds of findings:
+asks no provider and opens no file: what a source says about a match is its
+stored answer, or the one in the cache of its searches. Three kinds of findings:
 
 - **Another Recording**: a song matched to a remix, live take or instrumental
   of itself. The fix takes the match off and puts title and length back.

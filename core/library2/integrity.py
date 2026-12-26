@@ -13,7 +13,7 @@ nothing is reported that a refresh of today would still write:
   at once? whatever each of them says by itself, that is worth a look.
 
 It reads the catalogue, the stored file tags, what each source said
-(``enrichment``) and the history. It asks no source and opens no file. What is
+(``_answers``) and the history. It asks no source and opens no file. What is
 put right is put right in the catalogue, the files are Re-tag's and
 Reorganize's. A value that comes back is a rollback in the history, so the next
 refresh does not write the same thing again.
@@ -39,6 +39,32 @@ MASS = 100
 
 
 # ── a song ───────────────────────────────────────────────────────────────────
+
+def _cached(conn: Any, service: str, its_id: str) -> Dict[str, Any]:
+    """what the cache of a source's answers holds for a song's id"""
+    if service == "musicbrainz":
+        row = conn.execute("SELECT metadata_json FROM musicbrainz_cache WHERE entity_type='recording'"
+                           " AND musicbrainz_id=? AND metadata_json IS NOT NULL", (its_id,)).fetchone()
+        found = json_object(row[0]) if row else {}
+        return {"title": found.get("title"), "duration_ms": found.get("length")}
+    row = conn.execute("SELECT name, duration_ms, isrc FROM metadata_cache_entities"
+                       " WHERE source=? AND entity_type='track' AND entity_id=?", (service, its_id)).fetchone()
+    return {"title": row[0], "duration_ms": row[1], "isrc": row[2]} if row else {}
+
+
+def _answers(conn: Any, track_id: int) -> Dict[str, Any]:
+    """what each source says its match is: its answer on the song
+    (``enrichment``), else the one in the cache. a match found by name leaves
+    nothing but its id on the song, and would never be looked at"""
+    from core.library2.worker_support import stored_provider_id
+    claims, ids = map(json_object, conn.execute(
+        "SELECT enrichment, external_ids FROM lib2_tracks WHERE id=?", (track_id,)).fetchone())
+    for service in {*ids, "musicbrainz"}:
+        its_id, claim = stored_provider_id(conn, "track", track_id, service), claims.get(service)
+        if its_id and not (isinstance(claim, dict) and (claim.get("title") or claim.get("duration_ms"))):
+            claims[service] = {**_cached(conn, service, its_id), "provider_entity_id": its_id}
+    return claims
+
 
 def _strangers(conn: Any, held: HeldSong, track_id: int, claims: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """the sources whose match is another recording, with ``stored``: the match
@@ -81,10 +107,9 @@ def look_at_song(conn: Any, track_id: int) -> Optional[Dict[str, Any]]:
     held = held_song(conn, track_id)
     if held is None or not held.title:
         return None
-    now, length, claims = conn.execute(
-        "SELECT title, duration, enrichment FROM lib2_tracks WHERE id=?", (track_id,)).fetchone()
-    now, length, claims = str(now or ""), number(length), json_object(claims)
-    strangers = _strangers(conn, held, track_id, claims)
+    now, length = conn.execute("SELECT title, duration FROM lib2_tracks WHERE id=?", (track_id,)).fetchone()
+    now, length = str(now or ""), number(length)
+    strangers = _strangers(conn, held, track_id, _answers(conn, track_id))
     found: Dict[str, Any] = {"track_id": int(track_id), "strangers": [s for s in strangers if s.pop("stored")]}
 
     before = _title_before(conn, track_id, now)
@@ -123,9 +148,9 @@ def put_song_right(conn: Any, track_id: int, seen: Optional[Mapping[str, Any]] =
     title, duration = found.get("title"), found.get("duration")
     if seen is not None and title and (seen.get("title") or {}).get("was") != title["was"]:
         raise ValueError("The song has changed since this was found. Run the check again")
-    claims = json_object(conn.execute("SELECT enrichment FROM lib2_tracks WHERE id=?", (track_id,)).fetchone()[0])
+    said = _answers(conn, track_id)
     for stranger in found["strangers"]:
-        hand_back_song(conn, track_id, stranger["service"], claims.get(stranger["service"]))
+        hand_back_song(conn, track_id, stranger["service"], said.get(stranger["service"]))
     if title:
         _back_to(conn, "track", track_id, "title", title)
     if duration:

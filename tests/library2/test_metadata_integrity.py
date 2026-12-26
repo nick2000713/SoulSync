@@ -161,6 +161,27 @@ def test_a_match_made_by_hand_is_not_a_finding(db):
     assert _look(db, integrity.look_at_song) is None
 
 
+def test_a_match_that_left_only_its_id_is_looked_up(db):
+    """a worker's match by name stores the id alone. what the source said is in
+    the cache, and an id nobody knows anything about stays"""
+    _library(db)
+    for song in (1, 2, 3):
+        _song(db, song, claims={"deezer": {**DEEZER, "provider_entity_id": f"dz-{song}"}},
+              ids={"deezer": f"dz-{song}", "musicbrainz": f"mb-{song}", "spotify": f"sp-{song}"})
+    _do(db, *(("INSERT INTO musicbrainz_cache(entity_type, entity_name, artist_name, musicbrainz_id, metadata_json)"
+               " VALUES('recording', 'Paper Boats', ?, ?, ?)", str(song), f"mb-{song}",
+               json.dumps({"title": "Paper Boats", "length": length})) for song, length in ((1, 262000), (2, 244500))),
+        ("INSERT INTO metadata_cache_entities(source, entity_type, entity_id, name, duration_ms, raw_json)"
+         " VALUES('spotify', 'track', 'sp-2', 'Paper Boats - Wren Remix', 244000, '{}')",))
+    assert [(s["service"], s["id"]) for s in _look(db, integrity.look_at_song)["strangers"]] == [("musicbrainz", "mb-1")]
+    assert [s["service"] for s in _look(db, integrity.look_at_song, 2)["strangers"]] == ["spotify"]
+    assert _look(db, integrity.look_at_song, 3) is None
+
+    _fix(db, job.SONG, 1, _look(db, integrity.look_at_song))
+    assert _look(db, integrity.look_at_song) is None
+    assert json.loads(_row(db)["external_ids"]) == {"deezer": "dz-1", "spotify": "sp-1"}
+
+
 def test_a_title_the_scan_took_from_the_file_is_meant(db):
     """#2549 the other way round: the plain title was wrong, the scan healed it"""
     _library(db)
