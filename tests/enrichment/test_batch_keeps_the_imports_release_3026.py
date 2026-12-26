@@ -210,6 +210,21 @@ def test_what_matched_before_still_does(tmp_path, service, theirs, length):
     assert stored(db, "track", service)[:2] == (SONG[service], "matched")
 
 
+def test_another_cut_in_the_same_place_is_not_the_song(tmp_path, service):
+    """the album is matched to the release with the long cuts. the song has the
+    very name and place there, and a source that knows the file says how long it
+    is. an id taken off for that must not come back this way"""
+    db = library(tmp_path, service, "Vessels", album_id=MINE[service])
+    with closing(db._get_connection()) as conn, conn:
+        conn.execute("UPDATE lib2_tracks SET enrichment=? WHERE id=1", (json.dumps(
+            {"musicbrainz": {"provider_entity_id": "mb", "title": "Unbecoming", "duration_ms": 200400}}),))
+        conn.execute("INSERT INTO lib2_track_files(track_id, path, tags_json) VALUES(1, '/m/1.flac', ?)", (json.dumps(
+            {"title": "Unbecoming", "artist": "STARSET", "duration_ms": 200000}),))
+    source = Source(songs={MINE[service]: [song(SONG[service], "Unbecoming", length=299000)]})
+    tracks(worker(db, service, source), service, MINE[service])
+    assert stored(db, "track", service)[:2] == (None, "not_found")
+
+
 # ── the names ───────────────────────────────────────────────────────────────
 
 STEEL = 'Steel Haze (Rusted Pride) (from "Armored Core VI") [Synthwave Arrangement]'

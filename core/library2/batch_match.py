@@ -95,13 +95,14 @@ def _song_for(worker: Any, title: str, songs: List[Dict[str, Any]], ours: Ours) 
     song = ours.on_its_album(title, lambda name: worker._name_matches(title, name))
     if song is not None:
         return song
-    # the very name at the same place, in another length: another master of it
+    # the very name at the same place, and no telling whether it's as long
     disc, number = ours.its_place()
     return next((song for song in songs if number and song.get("track_number") == number
                  and (song.get("disc_number") or 1) == disc
                  and bare_name(song.get("name") or "") == bare_name(title)
                  and worker._name_matches(title, song.get("name") or "")
-                 and not another_version(title, song.get("name") or "")), None)
+                 and not another_version(title, song.get("name") or "")
+                 and not ours.refuses(song)), None)
 
 
 def match_tracks(worker: Any, service: str, db_tracks: List[Mapping[str, Any]],

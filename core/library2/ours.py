@@ -18,7 +18,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from core.library2.whose import (
-    OTHER, SAME, UNKNOWN, HeldAlbum, HeldSong, held_album, held_song, number, real_names,
+    OTHER, SAME, UNKNOWN, HeldAlbum, HeldSong, held_album, held_song, its_recording, number, real_names,
     whose_album, whose_song,
 )
 from core.matching.recording_length import same_length
@@ -160,10 +160,19 @@ class Ours:
         """as long as the library's song? None when one side doesn't know"""
         return same_length(getattr(self.held, "length", 0), hit.length)
 
+    def _another_recording(self, hit: Hit) -> bool:
+        """another cut or take than the file, whatever release it is on: the
+        album may be matched to the edition with the long ones"""
+        return isinstance(self.held, HeldSong) and its_recording(
+            self.held, hit.title, hit.code, hit.length) is False
+
     def refuses(self, record: Any) -> bool:
         """is it somebody else's for certain? its songs have the last word, and
-        a song on its album's own release is the library's whoever sings it"""
+        a song on its album's own release is the library's whoever sings it, but
+        never another recording"""
         hit = read(record)
+        if self._another_recording(hit):
+            return True
         said = self._says(hit)
         if said != SAME and isinstance(self.held, HeldAlbum):
             said = self._with_its_songs(hit)
@@ -247,7 +256,8 @@ class Ours:
                 there and near or not _another_version(title, hit.title) and (same or near is not False))
             return bool(right), hit.code in self.codes, same, there, bool(near), _alike(title, hit.title)
 
-        best = max((song for song in songs if field(song, "id")), key=close, default=None)
+        best = max((song for song in songs if field(song, "id") and not self._another_recording(read(song))),
+                   key=close, default=None)
         if best is None or not close(best)[0]:
             return None
         return best if self._says(read(best)) != OTHER or self._is_our_release() else None
