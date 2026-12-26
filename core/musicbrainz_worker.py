@@ -9,7 +9,7 @@ from database.music_database import MusicDatabase
 from core.musicbrainz_service import MusicBrainzService
 from core.worker_utils import interruptible_sleep
 from core import outage
-from core.library2.worker_support import owned_album_titles, provider_id_conflict
+from core.library2.worker_support import match_artist
 from core.item_clock import ItemClock
 
 logger = get_logger("musicbrainz_worker")
@@ -84,7 +84,10 @@ def _album_titles_of_wishlist(conn, album: str, artist: str) -> list:
 
 
 class MusicBrainzWorker:
-    """Background worker for enriching library with MusicBrainz IDs"""
+    """Background worker for enriching library with MusicBrainz IDs
+
+    Which match it may take: docs/library-v2-data-flow.md, "Is this really it?".
+    """
 
     # timed, for the tasks view (core/item_clock.py)
     current_item = ItemClock()
@@ -379,6 +382,25 @@ class MusicBrainzWorker:
             if conn:
                 conn.close()
 
+    def _mark_status(self, entity_type: str, entity_id: Any, status: str):
+        """an artist nobody was found for, or who couldn't be asked for"""
+        self.mb_service.update_artist_mbid(entity_id, None, status)
+
+    def _update_artist(self, artist_id: Any, data: Dict[str, Any]):
+        """The artist's id, and with it their other spellings (kanji, cyrillic,
+        #442) so a download credited in another script is recognised without
+        asking each time. Asked once, an answer that fails costs only them."""
+        self.mb_service.update_artist_mbid(artist_id, data['id'], 'matched')
+        logger.info(f"Matched artist #{artist_id} → MBID: {data['id']}")
+        try:
+            if self._artist_aliases_empty(artist_id):
+                aliases = self.mb_service.fetch_artist_aliases(data['id'])
+                if aliases:
+                    self.mb_service.update_artist_aliases(artist_id, aliases)
+                    logger.debug("Stored %d aliases for artist #%s", len(aliases), artist_id)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Aliases of artist #%s not stored: %s", artist_id, e)
+
     def _artist_aliases_empty(self, artist_id: Any) -> bool:
         """Whether ``lib2_artists.aliases`` for this row is empty.
 
@@ -472,6 +494,12 @@ class MusicBrainzWorker:
 
             logger.debug(f"Processing {item_type} #{item_id}: {item_name}")
 
+            if item_type == 'artist':
+                match_artist(self, 'musicbrainz', item_id, item_name, client=self.mb_service,
+                             read=lambda mbid: {'id': mbid}, search=self.mb_service.artists_found,
+                             answers=self.mb_service.answers_to)
+                return
+
             # Preserve existing manual matches
             existing_id = self._get_existing_id(item_type, item_id)
             if existing_id:
@@ -479,30 +507,7 @@ class MusicBrainzWorker:
                 # Mark as matched so this row is not re-selected forever when
                 # match_status is NULL but the MBID is already populated.
                 try:
-                    if item_type == 'artist':
-                        self.mb_service.update_artist_mbid(item_id, existing_id, 'matched')
-                        # Issue #442 — one-time backfill for artists
-                        # enriched before alias support landed. Users with
-                        # pre-existing libraries on day-one of this PR have
-                        # MBIDs but NULL aliases. Fetch ONLY when the
-                        # column is empty so re-scan cycles after backfill
-                        # don't re-query MB. Best-effort: failures are
-                        # logged at debug, don't regress the match outcome.
-                        try:
-                            if self._artist_aliases_empty(item_id):
-                                aliases = self.mb_service.fetch_artist_aliases(existing_id)
-                                if aliases:
-                                    self.mb_service.update_artist_aliases(item_id, aliases)
-                                    logger.debug(
-                                        "Backfilled %d aliases for artist '%s'",
-                                        len(aliases), item_name,
-                                    )
-                        except Exception as backfill_err:
-                            logger.debug(
-                                "Alias backfill failed for artist '%s': %s",
-                                item_name, backfill_err,
-                            )
-                    elif item_type == 'album':
+                    if item_type == 'album':
                         self.mb_service.update_album_mbid(item_id, existing_id, 'matched')
                     elif item_type == 'track':
                         self.mb_service.update_track_mbid(item_id, existing_id, 'matched')
@@ -510,60 +515,7 @@ class MusicBrainzWorker:
                     logger.error(f"Error marking {item_type} #{item_id} matched: {mark_err}")
                 return
 
-            if item_type == 'artist':
-                conn = self.db._get_connection()
-                try:
-                    owned = owned_album_titles(conn, item_id)
-                finally:
-                    conn.close()
-                result = self.mb_service.match_artist(item_name, owned_titles=owned)
-                mbid = result.get('mbid') if result else None
-                # MB's combined score can match a weak name ("Grant" -> "Amy
-                # Grant") when its own relevance rank is high. Guard against
-                # assigning an mbid a differently-named artist already holds, so
-                # one mbid can't be smeared across unrelated artists.
-                conflict = None
-                if mbid:
-                    conn = self.db._get_connection()
-                    try:
-                        conflict = provider_id_conflict(
-                            conn, 'musicbrainz', mbid, item_id, item_name)
-                    finally:
-                        conn.close()
-                if mbid and not conflict:
-                    self.mb_service.update_artist_mbid(item_id, mbid, 'matched')
-                    # Issue #442 — pull alternate-spelling aliases (Japanese
-                    # kanji, Cyrillic, etc.) so the verifier can recognise
-                    # cross-script artist names without re-querying MB on
-                    # every quarantine candidate. Best-effort: failures are
-                    # swallowed inside `fetch_artist_aliases` (returns
-                    # empty list) so a transient MB outage never regresses
-                    # the enrichment outcome.
-                    try:
-                        aliases = self.mb_service.fetch_artist_aliases(mbid)
-                        if aliases:
-                            self.mb_service.update_artist_aliases(item_id, aliases)
-                            logger.debug(
-                                "Stored %d aliases for artist '%s'", len(aliases), item_name,
-                            )
-                    except Exception as alias_err:
-                        logger.debug(
-                            "Alias enrichment failed for artist '%s': %s", item_name, alias_err,
-                        )
-                    self.stats['matched'] += 1
-                    logger.info(f"Matched artist '{item_name}' → MBID: {mbid}")
-                else:
-                    self.mb_service.update_artist_mbid(item_id, None, 'not_found')
-                    self.stats['not_found'] += 1
-                    if conflict:
-                        logger.debug(
-                            f"Artist '{item_name}' → MBID {mbid} skipped: "
-                            f"already claimed by '{conflict}'"
-                        )
-                    else:
-                        logger.debug(f"No match for artist '{item_name}'")
-
-            elif item_type == 'album':
+            if item_type == 'album':
                 artist_name = item.get('artist')
                 result = self.mb_service.match_release(
                     item_name, artist_name, track_titles=self._album_track_titles(item_id))
