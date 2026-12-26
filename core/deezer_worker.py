@@ -380,6 +380,9 @@ class DeezerWorker:
         # search fails when the library credits the album to "Various Artists"
         # or a label, and Deezer's search index leaves some songs out entirely.
         result = song_on_its_album(self.db, ours, track_name, fits)
+        if result is None:  # the isrc its file carries (one request), a search last
+            result = ours.pick(track_name, [hit for code in sorted(ours.codes)
+                                            for hit in self.client.tracks_by_isrc(code)], fits)
         if result is None:
             result = self.client.search_track(
                 artist_name, track_name, pick=lambda found: ours.pick(track_name, found, fits))

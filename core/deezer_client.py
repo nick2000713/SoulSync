@@ -1752,6 +1752,11 @@ class DeezerClient:
             logger.error(f"Error searching for album '{artist_name} - {album_title}': {e}")
             return None
 
+    def tracks_by_isrc(self, code: str) -> List[Dict[str, Any]]:
+        """the song Deezer has under an isrc, as its own record"""
+        song = self.get_track_raw(f"isrc:{code}") if code else None
+        return [song] if song and song.get('id') else []
+
     def search_track(self, artist_name: str, track_title: str,
                      pick: Optional[Callable[[List[Dict[str, Any]]], Any]] = None) -> Optional[Dict[str, Any]]:
         """
@@ -1977,13 +1982,15 @@ class DeezerClient:
 
             data = response.json()
             if 'error' in data:
-                logger.error(f"Deezer API error getting track {track_id}: {data['error']}")
+                # 800 is "no data": an answer, and an everyday one for an isrc
+                nothing = isinstance(data['error'], dict) and data['error'].get('code') == 800
+                (logger.debug if nothing else logger.error)(f"Deezer API error getting track {track_id}: {data['error']}")
                 return None
 
             # Cache the full track (includes BPM, ISRC, etc.)
             try:
                 cache = get_metadata_cache()
-                cache.store_entity('deezer', 'track', str(track_id), data)
+                cache.store_entity('deezer', 'track', str(data.get('id') or track_id), data)
             except Exception as e:
                 logger.debug("cache store_entity track full: %s", e)
             logger.debug(f"Got full track details for ID: {track_id}")

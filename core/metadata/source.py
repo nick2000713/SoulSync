@@ -1019,7 +1019,7 @@ def _deezer_provenance_id(provenance) -> str:
 
 
 def _process_deezer_source(pp: dict, metadata: dict, cfg, runtime, track_title: str,
-                           artist_name: str, provenance=None) -> None:
+                           artist_name: str, provenance=None, audio_file=None) -> None:
     if cfg.get("deezer.embed_tags", True) is False:
         return
 
@@ -1031,9 +1031,8 @@ def _process_deezer_source(pp: dict, metadata: dict, cfg, runtime, track_title: 
     # If the download came from deezer we already know exactly which track this
     # is - it is the one the user picked, and its id rode along on the search
     # result. Asking deezer to find it again by artist and title is guesswork
-    # over a fact: search_track takes the first hit of a text query and both
-    # names then have to clear _names_match, which a remix suffix or a
-    # differently credited artist can fail. When that happened no deezer id was
+    # over a fact: it is a text query, and a remix suffix or a differently
+    # credited artist can hide the song from it. When that happened no deezer id was
     # embedded at all, for a track downloaded from deezer.
     #
     # This is the same trade tidal and hifi already make, one step short: their
@@ -1046,10 +1045,9 @@ def _process_deezer_source(pp: dict, metadata: dict, cfg, runtime, track_title: 
     if not dz_track_id:
         if not track_title or not artist_name:
             return
-        dz_result = _call_source_lookup("Deezer track", dz_client.search_track, artist_name, track_title)
-        if not (dz_result
-                and _names_match(dz_result.get("title", ""), track_title)
-                and _names_match(dz_result.get("artist", {}).get("name", ""), artist_name)):
+        dz_result = _own_song(pp, metadata, "Deezer", track_title, artist_name, audio_file,
+                              by_isrc=dz_client.tracks_by_isrc, picking=dz_client.search_track)
+        if not dz_result:
             return
         dz_track_id = dz_result["id"]
 
@@ -1101,7 +1099,8 @@ def _process_deezer_source(pp: dict, metadata: dict, cfg, runtime, track_title: 
             pp["release_year"] = dz_release[:4]
 
 
-def _process_jiosaavn_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str) -> None:
+def _process_jiosaavn_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str,
+                             audio_file=None) -> None:
     from core.metadata.registry import get_jiosaavn_client, is_jiosaavn_enabled
     if not is_jiosaavn_enabled():
         return
@@ -1117,18 +1116,8 @@ def _process_jiosaavn_source(pp: dict, metadata: dict, cfg, runtime, track_title
     if not js_client:
         return
 
-    query = f"{artist_name} {track_title}".strip()
-    results = _call_source_lookup("JioSaavn track", js_client.search_tracks, query, 5) or []
-    js_result = None
-    for candidate in results:
-        cand_name = getattr(candidate, 'name', '') or ''
-        cand_artists = getattr(candidate, 'artists', []) or []
-        if _names_match(cand_name, track_title) and any(
-            _names_match(artist_name, a) for a in cand_artists
-        ):
-            js_result = candidate
-            break
-
+    js_result = _own_song(pp, metadata, "JioSaavn", track_title, artist_name, audio_file,
+                          lambda artist, title: js_client.search_tracks(f"{artist} {title}", 5))
     if js_result:
         pp["id_tags"]["JIOSAAVN_TRACK_ID"] = str(js_result.id)
         details = _call_source_lookup(
@@ -1148,7 +1137,8 @@ def _process_jiosaavn_source(pp: dict, metadata: dict, cfg, runtime, track_title
                 pp["release_year"] = str(release)[:4]
 
 
-def _process_audiodb_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str) -> None:
+def _process_audiodb_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str,
+                            audio_file=None) -> None:
     if cfg.get("audiodb.embed_tags", True) is False:
         return
     if not track_title or not artist_name:
@@ -1158,8 +1148,15 @@ def _process_audiodb_source(pp: dict, metadata: dict, cfg, runtime, track_title:
     adb_client = audiodb_worker.client if audiodb_worker else None
     if not adb_client:
         return
-    adb_result = _call_source_lookup("AudioDB track", adb_client.search_track, artist_name, track_title)
-    if adb_result and _names_match(adb_result.get("strTrack", ""), track_title) and _names_match(adb_result.get("strArtist", ""), artist_name):
+    from core.audiodb_client import as_record
+
+    def search(artist, title):
+        found = as_record(adb_client.search_track(artist, title))
+        return [found] if found else []
+
+    # its MusicBrainz ids go into the file, so a remix must not pass for the song
+    adb_result = _own_song(pp, metadata, "AudioDB", track_title, artist_name, audio_file, search)
+    if adb_result:
         adb_track_id = adb_result.get("idTrack")
         if adb_track_id:
             pp["id_tags"]["AUDIODB_TRACK_ID"] = str(adb_track_id)
@@ -1177,13 +1174,15 @@ def _process_audiodb_source(pp: dict, metadata: dict, cfg, runtime, track_title:
 
 
 def _own_song(pp: dict, metadata: dict, label: str, track_title: str, artist_name: str, audio_file,
-              search, by_isrc=None) -> Optional[dict]:
+              search=None, by_isrc=None, picking=None) -> Any:
     """What a service has for this song, None when it has nothing of it.
 
     A search answers with whatever is called the same, its best title first:
     another artist's song one time in three, and that one's isrc and copyright
     went into the file (#2974). ``search`` gets an artist and a title,
-    ``by_isrc`` an isrc."""
+    ``by_isrc`` an isrc; ``picking`` is a search that takes the choice too.
+
+    docs/library-v2-data-flow.md, "Is this really it?"."""
     from core.library2.ours import Ours
     from core.library2.whose import real_names
     names = real_names((artist_name, metadata.get("artist")))
@@ -1198,6 +1197,8 @@ def _own_song(pp: dict, metadata: dict, label: str, track_title: str, artist_nam
 
     code = next(iter(codes), pp.get("isrc"))
     found = pick(_call_source_lookup(f"{label} track by isrc", by_isrc, str(code))) if by_isrc and code else None
+    if not found and picking:
+        return _call_source_lookup(f"{label} track", picking, names[0], track_title, pick)
     return found or pick(_call_source_lookup(f"{label} track", search, names[0], track_title))
 
 
@@ -1348,7 +1349,8 @@ def _process_lastfm_source(pp: dict, metadata: dict, cfg, runtime, track_title: 
                 pp["lastfm_tags"] = [tag_list["name"]]
 
 
-def _process_genius_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str) -> None:
+def _process_genius_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str,
+                           audio_file=None) -> None:
     if cfg.get("genius.embed_tags", True) is False:
         return
     if not track_title or not artist_name:
@@ -1363,7 +1365,9 @@ def _process_genius_source(pp: dict, metadata: dict, cfg, runtime, track_title: 
     g_client = genius_worker.client if genius_worker else None
     if not g_client:
         return
-    g_result = _call_source_lookup("Genius track", g_client.search_song, artist_name, track_title)
+    g_result = _own_song(pp, metadata, "Genius", track_title, artist_name, audio_file, lambda artist, title: [
+        _genius_module.as_record(hit["result"]) for hit in g_client.search(f"{artist} {title}", per_page=5) or ()
+        if hit.get("result")])
     if g_result:
         g_id = g_result.get("id")
         if g_id:
@@ -1373,7 +1377,8 @@ def _process_genius_source(pp: dict, metadata: dict, cfg, runtime, track_title: 
             pp["genius_url"] = g_url
 
 
-def _process_bandcamp_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str) -> None:
+def _process_bandcamp_source(pp: dict, metadata: dict, cfg, runtime, track_title: str, artist_name: str,
+                             audio_file=None) -> None:
     from core.metadata.registry import is_source_enabled
     if not is_source_enabled("bandcamp"):
         return
@@ -1387,7 +1392,10 @@ def _process_bandcamp_source(pp: dict, metadata: dict, cfg, runtime, track_title
     if not bc_client:
         return
 
-    bc_result = _call_source_lookup("Bandcamp track", bc_client.search_track, artist_name, track_title)
+    def one(search):
+        return lambda artist, title: [found] if (found := search(artist, title)) else []
+
+    bc_result = _own_song(pp, metadata, "Bandcamp", track_title, artist_name, audio_file, one(bc_client.search_track))
     if not bc_result:
         # Fall back to the containing album — a release's JSON-LD is the
         # richer object (full tracklist + tags/label/credits in one fetch),
@@ -1395,7 +1403,7 @@ def _process_bandcamp_source(pp: dict, metadata: dict, cfg, runtime, track_title
         # often still resolves via its album.
         album_name = metadata.get("album", "")
         if album_name:
-            bc_result = _call_source_lookup("Bandcamp album", bc_client.search_album, artist_name, album_name)
+            bc_result = _own_song(pp, metadata, "Bandcamp", album_name, artist_name, None, one(bc_client.search_album))
 
     if bc_result:
         bc_url = bc_result.get("url")
@@ -1457,11 +1465,12 @@ def _process_source_enrichment(source_name: str, pp: dict, metadata: dict, cfg, 
     if source_name == "musicbrainz":
         _process_musicbrainz_source(pp, metadata, cfg, runtime, track_title, artist_name, audio_file=audio_file)
     elif source_name == "deezer":
-        _process_deezer_source(pp, metadata, cfg, runtime, track_title, artist_name, provenance=provenance)
+        _process_deezer_source(pp, metadata, cfg, runtime, track_title, artist_name, provenance=provenance,
+                               audio_file=audio_file)
     elif source_name == "audiodb":
-        _process_audiodb_source(pp, metadata, cfg, runtime, track_title, artist_name)
+        _process_audiodb_source(pp, metadata, cfg, runtime, track_title, artist_name, audio_file=audio_file)
     elif source_name == "jiosaavn":
-        _process_jiosaavn_source(pp, metadata, cfg, runtime, track_title, artist_name)
+        _process_jiosaavn_source(pp, metadata, cfg, runtime, track_title, artist_name, audio_file=audio_file)
     elif source_name == "tidal":
         _process_tidal_source(pp, metadata, cfg, runtime, track_title, artist_name, audio_file=audio_file)
     elif source_name == "hifi":
@@ -1471,9 +1480,9 @@ def _process_source_enrichment(source_name: str, pp: dict, metadata: dict, cfg, 
     elif source_name == "lastfm":
         _process_lastfm_source(pp, metadata, cfg, runtime, track_title, _track_artist)
     elif source_name == "genius":
-        _process_genius_source(pp, metadata, cfg, runtime, track_title, _track_artist)
+        _process_genius_source(pp, metadata, cfg, runtime, track_title, _track_artist, audio_file=audio_file)
     elif source_name == "bandcamp":
-        _process_bandcamp_source(pp, metadata, cfg, runtime, track_title, artist_name)
+        _process_bandcamp_source(pp, metadata, cfg, runtime, track_title, artist_name, audio_file=audio_file)
     elif source_name == "beatport":
         _process_beatport_source(pp, metadata, cfg, runtime, track_title, _track_artist, audio_file=audio_file)
 

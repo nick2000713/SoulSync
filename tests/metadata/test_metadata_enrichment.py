@@ -506,7 +506,10 @@ def test_musicbrainz_release_lookup_failure_does_not_poison_cache(monkeypatch):
 
 def test_source_processors_do_not_swallow_programmer_errors():
     class _BoomClient:
-        def search_track(self, artist_name, track_title):
+        def tracks_by_isrc(self, code):
+            return []
+
+        def search_track(self, artist_name, track_title, pick):
             raise ValueError("boom")
 
     runtime = types.SimpleNamespace(deezer_worker=types.SimpleNamespace(client=_BoomClient()))
