@@ -39,6 +39,7 @@ from core.library2.media_mappings import (
     upsert_mapping as _upsert_mapping,
 )
 from core.library2.track_files import elect_primary_file
+from core.matching.recording_length import SAME_RECORDING_MS
 
 logger = get_logger("library2.media_server_sync")
 
@@ -489,7 +490,7 @@ def _dead_twin_track(cursor, album_id, title, track_number, disc_number, duratio
     rows = cursor.execute(
         "SELECT t.id FROM lib2_tracks t WHERE t.album_id=? AND LOWER(t.title)=LOWER(?)"
         " AND t.track_number=? AND COALESCE(t.disc_number,1)=COALESCE(?,1)"
-        " AND (? IS NULL OR t.duration IS NULL OR ABS(t.duration-?)<=3000)"
+        f" AND (? IS NULL OR t.duration IS NULL OR ABS(t.duration-?)<={SAME_RECORDING_MS})"
         " AND EXISTS (SELECT 1 FROM lib2_track_files f WHERE f.track_id=t.id"
         "             AND f.file_state IN ('missing_suspected','missing_confirmed'))"
         " AND NOT EXISTS (SELECT 1 FROM lib2_track_files f WHERE f.track_id=t.id"

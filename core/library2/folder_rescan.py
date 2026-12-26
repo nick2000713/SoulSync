@@ -39,6 +39,7 @@ from core.library import own_writes
 from core.library.folder_watch_paths import (
     ignored_dir_name, is_audio_name, is_under, norm, parent, relative_parts,
 )
+from core.matching.recording_length import durations_compatible
 from utils.logging_config import get_logger
 
 logger = get_logger("library2.folder_rescan")
@@ -47,8 +48,6 @@ logger = get_logger("library2.folder_rescan")
 SOURCE = "folder_watch"
 #: suffix patterns per query when stored paths are another machine's spelling
 _SUFFIX_CHUNK = 40
-#: a duration this close is the same recording
-_DURATION_SLACK_MS = 2000
 
 
 def _reachable(folder: str) -> bool:
@@ -202,13 +201,7 @@ def same_recording(stored: Dict[str, Any], found: Dict[str, Any]) -> bool:
         a, b = _number(stored.get(key)), _number(found.get(key))
         if a is not None and b is not None and a != b:
             return False
-    a, b = stored.get("duration_ms"), found.get("duration_ms")
-    try:
-        if a and b and abs(int(a) - int(b)) > _DURATION_SLACK_MS:
-            return False
-    except (TypeError, ValueError):
-        pass
-    return True
+    return durations_compatible(stored.get("duration_ms"), found.get("duration_ms"))
 
 
 def _found_tags(path: str) -> Dict[str, Any]:

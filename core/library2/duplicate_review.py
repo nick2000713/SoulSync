@@ -743,11 +743,11 @@ def _similar_tags(a: dict, b: dict, settings: dict) -> bool:
             return True
     if _filename_key(a["path"]) and _filename_key(a["path"]) == _filename_key(b["path"]):
         if a.get("duration") and b.get("duration"):
-            same_length = abs(int(a["duration"]) - int(b["duration"])) <= 3000
+            from core.matching.recording_length import same_length
             # slskd's "_<timestamp>" twin of a file often has no artist tag at
             # all: the same name and the same length are the evidence then
             # (3.6.1 paired these); a blank never pairs without both lengths
-            return same_length and (artist_score >= 0.6 or _no_artist(a) or _no_artist(b))
+            return same_length(a["duration"], b["duration"]) is True and (artist_score >= 0.6 or _no_artist(a) or _no_artist(b))
         return artist_score >= 0.6
     return False
 
