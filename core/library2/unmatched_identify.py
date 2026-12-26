@@ -25,6 +25,7 @@ import sqlite3
 from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.matching.recording_length import same_length
 from utils.logging_config import get_logger
 
 from .unmatched_review import unmatched_entry
@@ -33,9 +34,6 @@ logger = get_logger("library2.unmatched_identify")
 
 # below this AcoustID's own score is noise
 _MIN_FINGERPRINT = 0.5
-# a candidate past this many seconds from the file is another version
-_LENGTH_CLOSE_S = 3
-_LENGTH_FAR_S = 10
 _MAX_CANDIDATES = 6
 
 # what the fingerprint said, kept with each result: a file AcoustID couldn't
@@ -132,9 +130,8 @@ def _already_have(conn, title: str, artist: str, length_s: Optional[float]) -> O
     for row in rows:
         if _title_key(row["title"]) != want:
             continue
-        duration = _seconds(row["duration"])
         # a live take or an edit has the title and not the length
-        if length_s and duration and abs(duration - length_s) > _LENGTH_FAR_S:
+        if same_length((_seconds(row["duration"]) or 0) * 1000, (length_s or 0) * 1000) is False:
             continue
         return {"track_id": row["track_id"], "title": row["title"], "album_id": row["album_id"],
                 "album_title": row["album_title"], "artist_name": row["artist_name"]}
@@ -191,14 +188,13 @@ def _score(candidate: Dict[str, Any], *, heard: Optional[Dict[str, Any]],
         score += 0.3
         reasons.append(f"Its folder is {guess['album']}")
     cand_s = _seconds(candidate.get("duration_ms"))
-    if length_s and cand_s:
-        gap = abs(cand_s - length_s)
-        if gap <= _LENGTH_CLOSE_S:
-            score += 0.12
-            reasons.append("Same length")
-        elif gap > _LENGTH_FAR_S:
-            score -= 0.25
-            reasons.append(f"Length differs ({_clock(length_s)} vs {_clock(cand_s)})")
+    near = same_length((cand_s or 0) * 1000, (length_s or 0) * 1000)
+    if near:
+        score += 0.12
+        reasons.append("Same length")
+    elif near is False:
+        score -= 0.25
+        reasons.append(f"Length differs ({_clock(length_s)} vs {_clock(cand_s)})")
     number = candidate.get("track_number")
     if guess.get("track_number") and number and int(number) == int(guess["track_number"]):
         score += 0.05
