@@ -25,6 +25,8 @@ class LastFMWorker:
       - Artists: listeners, playcount, bio/summary, tags, similar artists, images
       - Albums: listeners, playcount, tags, wiki/summary, images
       - Tracks: listeners, playcount, tags, duration
+
+    Which match it may take: docs/library-v2-data-flow.md, "Is this really it?".
     """
 
     # timed, for the tasks view (core/item_clock.py)

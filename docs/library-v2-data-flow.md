@@ -5,6 +5,14 @@ to follow. It exists because the same bugs kept coming back: a tool that asked
 a provider on its own got a different answer than the catalogue held, the
 user's own values lost to it, and each report got its own patch.
 
+It binds everybody who changes the library's code, a person or an agent.
+Two sections come first: "The rule", and "Is this really it?" for anything
+that matches, writes or takes off an id. The code points back here where these
+rules are kept, and tests hold it to them. A change that needs another rule
+changes it here, in its kernel and in that kernel's tests, all in the same
+commit. Code that goes around a rule is a bug, also when it works for the case
+at hand.
+
 ## The rule
 
 **The catalogue is the truth.** The `lib2_*` tables hold what the library
@@ -213,6 +221,7 @@ search for the kernel. The ones that exist:
 | is this album or song a provider found by its title the library's? | `core/library2/whose` (`whose_album`, `whose_song`), asked through `core/library2/ours`: `pick` for a list of answers, `on_its_album` for a song, `refuses` for a stored id. The artist by name or id, or the songs on disk by title and length; a song also by the isrc of its file and its length. What can't be told is no match, and a stored one stays. A match somebody made by hand is never doubted (`hand_back.chosen_by_hand`). A stranger's goes with everything it brought (`hand_back`), and matches made before that rule are checked once at a start (`match_repair`) |
 | is this as long as that recording? | `core/matching/recording_length` (`same_length`, `durations_compatible`): three seconds at most, one value for every source, AcoustID, playlists, the wishlist and the duplicate checks. A length nobody knows says nothing. How far a download may be off before it is refused is another question and stays with the import checks. `tests/matching/test_recording_length.py` lists who may have a value of their own, and why |
 | is a source's song the recording on disk? | `core/library2/whose.its_recording`. The right artist is not enough: their own remix, live take or instrumental has all the right names. A title that names a version neither the file nor its album speaks of is another recording, and so is another length once a second source has the file's. A file that none of its sources has may be the odd one itself, so that is no answer. `whose_song` asks it for every match, new or stored, and the refresh before it writes. The place on the album's release is no excuse: that may be the edition with the long cuts. The MusicBrainz search asks for the file's isrc before the name, and holds every answer, one from its cache too, to the file's length |
+| which page of a source is this artist's? | `core/library2/whose_artist` (`which_page`), asked through `core/library2/artist_page_search.settle` by every worker and the Enrich button. The page the most of their releases speak for: the ones our matched songs name, and the ones on the page that the library has or another proven source lists. As much for one as for another is none. An empty second page of the same name is a leftover of the source. A page another artist holds goes to the one more speaks for. What was on a page once looked at is remembered (`lib2_artist_pages`), so nothing is asked twice |
 | does one title make another version of the other, whichever way round? | `core/library2/native_enrich.names_another_version` |
 | may this provider's date replace the album's? | `core/library2/album_facts.takes_date`. A later year never does once the album is out |
 | what does the library say that contradicts the disk or its own history? | `core/library2/integrity` (`look_at_song`, `look_at_album`, `mass_changes`) |
@@ -248,6 +257,55 @@ search for the kernel. The ones that exist:
 A kernel takes what the caller knows as arguments (evidence, names the context
 vouches for, lookups) and returns a decision with the step that made it. Each
 caller passes its knowledge in; it does not re-implement the rules.
+
+## Is this really it?
+
+A title, a year, a cover or a discography is only as right as the id it was
+fetched with. A wrong id looks like a good one, and every refresh writes more of
+the stranger over what was right. So this is decided in one place per kind, and
+it is decided before anything is written:
+
+| What | Decided by | Asked through |
+|---|---|---|
+| a song | `whose_song`, `its_recording` | `Ours.song`, `honor_stored_match(ours=...)`; `_own_song` (`core/metadata/source.py`) for a download's tags |
+| an album | `whose_album` | `Ours.album`, `honor_stored_match(ours=...)` |
+| an artist | `whose_artist.which_page` | `worker_support.match_artist`, `artist_page_search.settle` |
+| how long the same recording may be off | `recording_length.same_length` | the same function everywhere |
+
+The rules these keep:
+
+1. **The file on disk decides, not the name.** The isrc in the file, then title,
+   version and length. For an artist: the songs and releases the library has.
+   The right name with another length or another version is another recording.
+2. **Three seconds.** Two lengths are one recording's when they are at most
+   that far apart (`SAME_RECORDING_MS`). No source, job or check has a value of
+   its own.
+3. **Proof goes before names.** An isrc, or a match the songs on disk prove,
+   beats every name. A name alone is only enough when there is one of that
+   name and nothing speaks against it.
+4. **Sources are compared.** Whether an artist's page at one source is theirs is
+   told by the releases on it: the library's own, and those another source
+   lists on a page that is theirs beyond doubt. An unproven page proves
+   nothing about another one, two wrong ones would confirm each other.
+5. **Never the last one that answered.** One matched song doesn't change an
+   artist's id. It is a vote, the votes are counted, and a tie is no answer.
+6. **Not sure is no match.** An empty id is asked for again, a wrong one spreads.
+   An id that is there stays until something speaks against it.
+7. **A wrong match goes with all it brought.** Through `hand_back`, never by
+   emptying the id: its cover, date, genres, tracklist and discography are the
+   stranger's too. Then the right one is looked for.
+8. **What a person chose is never doubted** (`hand_back.chosen_by_hand`).
+9. **Whoever finds a doubt asks, whoever owns the question decides.** Metadata
+   Check reads and sends an artist back to the source's worker
+   (`integrity.ask_for_artists`); it picks no id itself.
+
+A new source or worker: its songs and albums through `Ours`, its artists through
+`match_artist`, what it writes into a file through `_own_song`, and `ours.said(...)` stored with a song's match, so that anybody
+can tell later which recording it was. A source that can list an artist's
+releases gets a reader in `artist_page_search._LISTS`.
+
+`tests/library2/test_one_way_to_an_id.py` and
+`tests/matching/test_recording_length.py` fail when somebody goes around this.
 
 ## Evidence before names
 
@@ -453,6 +511,8 @@ wrote (`field_history.written_by`), the provider (`note_source`), the profile.
       a provider directly must delegate to the fetching layer.
 - [ ] Is there a kernel for this question? Use it; extend it if a case is
       missing, with a test.
+- [ ] Does it store an id, or take one off? "Is this really it?" says who
+      decides that. No name comparison, tolerance or "first hit" of its own.
 - [ ] Is a missing piece of data fetched by a scoped writer, stored, and read
       again?
 - [ ] Is a negative answer stored, so the next run doesn't ask again?

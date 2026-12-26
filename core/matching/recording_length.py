@@ -14,6 +14,8 @@ Not asked here is how much a file may be off before it is thrown away or
 replaced (``core/imports/file_integrity``, ``album_matching``, the bundle and
 album upgrade checks). A complete download that ends on more silence than the
 store's is still a good file.
+
+The rules are in docs/library-v2-data-flow.md, "Is this really it?".
 """
 
 from __future__ import annotations

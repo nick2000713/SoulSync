@@ -20,6 +20,8 @@ for the other two:
 This goes for an enrich and a Full Retag alike. Only a retag from one provider
 somebody picked takes that one's cover, whatever the cover order says. An
 album pinned to a release by hand has that release's date.
+
+The rules are in docs/library-v2-data-flow.md, "Which field a provider may replace".
 """
 
 from __future__ import annotations

@@ -21,6 +21,8 @@ A row says what happened and is never changed or deleted once it is stamped.
 Relations (an album's artist, a song's album) are written down too, their own
 healers put them back. Provider ids have a history of their own
 (``identity_history``), stamped the same way.
+
+The rules are in docs/library-v2-data-flow.md, "The history of a field".
 """
 
 from __future__ import annotations

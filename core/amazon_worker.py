@@ -22,7 +22,10 @@ logger = get_logger("amazon_worker")
 
 
 class AmazonWorker:
-    """Background worker for enriching library artists, albums, and tracks with Amazon Music metadata."""
+    """Background worker for enriching library artists, albums, and tracks with Amazon Music metadata.
+
+    Which match it may take: docs/library-v2-data-flow.md, "Is this really it?".
+    """
 
     # timed, for the tasks view (core/item_clock.py)
     current_item = ItemClock()

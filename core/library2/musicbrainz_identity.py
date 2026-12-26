@@ -21,6 +21,8 @@ So a record has to answer to the library's name:
     and Brendan Mayer). Both kinds of pair exist, so only an owned album in
     the record's catalogue says which this is;
   * ``STRANGER``: somebody else.
+
+The rules are in docs/library-v2-data-flow.md, "Is this really it?".
 """
 
 from __future__ import annotations

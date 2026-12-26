@@ -453,6 +453,8 @@ worker and the ReplayGain Filler measure and keep; Re-tag writes the
 ReplayGain (`write_through_retag`).
 | Library Re-tag, depth "full" | asked every provider by the stored ids, the last one to answer won: the artist's own remix or a later upload gave songs and albums its title, length and year | the refresh's rules (data-flow doc, "Which field a provider may replace"); its run is in the metadata history and can be taken back | metadata integrity |
 | Metadata Check | did not exist | reads the catalogue, the stored file tags and the history; reports matches that are another recording, titles and dates another release left, and runs that rewrote a large part of the library. A fix heals the catalogue and asks Re-tag / Reorganize | metadata integrity |
+| An artist's id in the enrichment workers | the first hit with the name; then every matched song wrote its own artist id over it, the last one won | one way for all of them and the Enrich button (`artist_page_search.settle`): the page most of the artist's releases speak for. A song is a vote | metadata integrity |
+| Albums and songs of AudioDB, Discogs, JioSaavn and Genius | the name, each with its own comparison | the check the other sources have (`ours`): isrc, length, version, whose it is | metadata integrity |
 
 Left, credits: the list steps' own separator grammar, the Artist Merge
 Review's `_same_act`, #2420's placeholder split and the Øneheart / Above &
@@ -471,6 +473,11 @@ stored answer, or the one in the cache of its searches. Three kinds of findings:
   or whose year moved later. The fix puts back what the history has.
 - **Mass Change**: one run that replaced a hundred or more titles, lengths and
   dates. The fix takes all of them back. It never runs by itself.
+
+An artist who may be matched to a namesake's page is no finding: the library
+can't tell by itself. When nothing speaks for the page, or our songs name
+another one, the artist goes back to that source's worker, which compares what
+is on the pages and corrects the match (data-flow doc, "Is this really it?").
 
 For the time before the history was kept, read a database backup in first:
 `POST /api/library/v2/metadata-history/adopt-backup {"filename": "..."}` with
