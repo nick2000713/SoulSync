@@ -10,6 +10,12 @@ did one run rewrite a large part of the library?
 It reads the catalogue, the stored file tags and the history. No provider is
 asked and no file is opened. Approving a finding heals the catalogue, Re-tag
 and Reorganize then look at the files by their own settings.
+
+An artist matched to a namesake is no finding, the library can't tell by itself.
+The ones nothing speaks for go back to the source's worker, which looks at the
+pages and puts the match right or takes it off (``artist_page_search``).
+
+The rules are in docs/library-v2-data-flow.md, "Is this really it?".
 """
 
 from __future__ import annotations
@@ -57,7 +63,9 @@ class MetadataIntegrityJob(RepairJob):
         "the history has.\n"
         "- A run that replaced a great many titles, lengths and dates at once. Approve to take all of those "
         "back, what the run filled in stays.\n\n"
-        "Everything comes from what the library already knows. No provider is asked and no file is opened. "
+        "An artist whose page at a source may be a namesake's is looked at again by that source's worker. It "
+        "compares what is on the page with what you have, and with the other sources.\n\n"
+        "Everything else comes from what the library already knows. No provider is asked and no file is opened. "
         "Library Re-tag and Library Reorganize look at the files afterwards, by their own settings."
     )
     icon = "repair-icon-consistency"
@@ -98,9 +106,16 @@ class MetadataIntegrityJob(RepairJob):
                                  f"Another release's facts · {subject['artist_name']} - {subject['title']}",
                                  " ".join(f"The {_FIELDS[c['field']]} was {c['was']} and became {c['now']}."
                                           for c in found["changes"]), "warning")
-            if not scope_findings_only(context) and not context.scope:
-                for run in integrity.mass_changes(conn):
-                    self._report_run(context, result, run)
+            if not scope_findings_only(context):
+                asked = integrity.ask_for_artists(conn, sorted({subject["artist_id"] for subject in subjects
+                                                                if subject["artist_id"]}))
+                conn.commit()
+                if asked and context.report_progress:
+                    context.report_progress(log_line=f"{asked} artists are looked at again by their sources: "
+                                                     "nothing says yet that the pages are theirs", log_type="info")
+                if not context.scope:
+                    for run in integrity.mass_changes(conn):
+                        self._report_run(context, result, run)
         return result
 
     def _report(self, context: JobContext, result: JobResult, finding_type: str, kind: str, subject: Dict[str, Any],

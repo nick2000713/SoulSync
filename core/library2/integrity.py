@@ -1,7 +1,7 @@
 """Metadata that contradicts what is on disk: find it, and put it right.
 
-Three questions, each asked of the kernel that also guards the writers, so
-nothing is reported that a refresh of today would still write:
+Three questions about what is there, each asked of the kernel that also guards
+the writers, so nothing is reported that a refresh of today would still write:
 
 * ``look_at_song``: is what a source is matched to the recording on disk
   (``whose.its_recording``)? does the song still carry that stranger's title
@@ -12,19 +12,25 @@ nothing is reported that a refresh of today would still write:
 * ``mass_changes``: did one run replace a great many titles, lengths and dates
   at once? whatever each of them says by itself, that is worth a look.
 
+And one about whom to ask: ``ask_for_artists`` sends the artists whose page at a
+source nothing speaks for, or something speaks against, back to that source's
+worker. Which page is theirs is decided there (``artist_page_search``).
+
 It reads the catalogue, the stored file tags, what each source said
-(``_answers``) and the history. It asks no source and opens no file. What is
+(``whose.answers``) and the history. It asks no source and opens no file. What is
 put right is put right in the catalogue, the files are Re-tag's and
 Reorganize's. A value that comes back is a rollback in the history, so the next
 refresh does not write the same thing again.
+
+The rules are in docs/library-v2-data-flow.md, "Is this really it?".
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional
 
 from core.library2 import field_history
-from core.library2.whose import HeldSong, held_song, its_recording, json_object, number, vouches
+from core.library2.whose import HeldSong, answers, held_song, its_recording, number, vouches
 from core.matching.recording_length import same_length
 from utils.logging_config import get_logger
 
@@ -38,33 +44,19 @@ WHAT_IT_IS = ("title", "duration", "track_number", "disc_number", "year", "relea
 MASS = 100
 
 
+# ── an artist ────────────────────────────────────────────────────────────────
+
+def ask_for_artists(conn: Any, artist_ids: Iterable[int]) -> int:
+    """have the pages looked at that may be a namesake's. does not commit"""
+    from core.library2.whose_artist import doubtful
+    from core.library2.worker_support import ask_again
+    asked = [(artist_id, service) for artist_id in artist_ids for service in doubtful(conn, artist_id)]
+    for artist_id, service in asked:
+        ask_again(conn, "artist", artist_id, service)
+    return len({artist_id for artist_id, _service in asked})
+
+
 # ── a song ───────────────────────────────────────────────────────────────────
-
-def _cached(conn: Any, service: str, its_id: str) -> Dict[str, Any]:
-    """what the cache of a source's answers holds for a song's id"""
-    if service == "musicbrainz":
-        row = conn.execute("SELECT metadata_json FROM musicbrainz_cache WHERE entity_type='recording'"
-                           " AND musicbrainz_id=? AND metadata_json IS NOT NULL", (its_id,)).fetchone()
-        found = json_object(row[0]) if row else {}
-        return {"title": found.get("title"), "duration_ms": found.get("length")}
-    row = conn.execute("SELECT name, duration_ms, isrc FROM metadata_cache_entities"
-                       " WHERE source=? AND entity_type='track' AND entity_id=?", (service, its_id)).fetchone()
-    return {"title": row[0], "duration_ms": row[1], "isrc": row[2]} if row else {}
-
-
-def _answers(conn: Any, track_id: int) -> Dict[str, Any]:
-    """what each source says its match is: its answer on the song
-    (``enrichment``), else the one in the cache. a match found by name leaves
-    nothing but its id on the song, and would never be looked at"""
-    from core.library2.worker_support import stored_provider_id
-    claims, ids = map(json_object, conn.execute(
-        "SELECT enrichment, external_ids FROM lib2_tracks WHERE id=?", (track_id,)).fetchone())
-    for service in {*ids, "musicbrainz"}:
-        its_id, claim = stored_provider_id(conn, "track", track_id, service), claims.get(service)
-        if its_id and not (isinstance(claim, dict) and (claim.get("title") or claim.get("duration_ms"))):
-            claims[service] = {**_cached(conn, service, its_id), "provider_entity_id": its_id}
-    return claims
-
 
 def _strangers(conn: Any, held: HeldSong, track_id: int, claims: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """the sources whose match is another recording, with ``stored``: the match
@@ -109,7 +101,7 @@ def look_at_song(conn: Any, track_id: int) -> Optional[Dict[str, Any]]:
         return None
     now, length = conn.execute("SELECT title, duration FROM lib2_tracks WHERE id=?", (track_id,)).fetchone()
     now, length = str(now or ""), number(length)
-    strangers = _strangers(conn, held, track_id, _answers(conn, track_id))
+    strangers = _strangers(conn, held, track_id, answers(conn, track_id))
     found: Dict[str, Any] = {"track_id": int(track_id), "strangers": [s for s in strangers if s.pop("stored")]}
 
     before = _title_before(conn, track_id, now)
@@ -148,7 +140,7 @@ def put_song_right(conn: Any, track_id: int, seen: Optional[Mapping[str, Any]] =
     title, duration = found.get("title"), found.get("duration")
     if seen is not None and title and (seen.get("title") or {}).get("was") != title["was"]:
         raise ValueError("The song has changed since this was found. Run the check again")
-    said = _answers(conn, track_id)
+    said = answers(conn, track_id)
     for stranger in found["strangers"]:
         hand_back_song(conn, track_id, stranger["service"], said.get(stranger["service"]))
     if title:
@@ -247,5 +239,5 @@ def take_run_back(conn: Any, run_id: str) -> Dict[str, Any]:
     return field_history.revert(conn, run_id=run_id, fields=WHAT_IT_IS, only=_replaced)
 
 
-__all__ = ["MASS", "WHAT_IT_IS", "albums", "look_at_album", "look_at_song", "mass_changes", "put_album_right",
+__all__ = ["MASS", "WHAT_IT_IS", "albums", "ask_for_artists", "look_at_album", "look_at_song", "mass_changes", "put_album_right",
            "put_song_right", "songs", "take_run_back"]
