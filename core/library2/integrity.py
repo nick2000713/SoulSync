@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional
 
 from core.library2 import field_history
 from core.library2.whose import HeldSong, held_song, its_recording, json_object, number, vouches
+from core.matching.recording_length import same_length
 from utils.logging_config import get_logger
 
 logger = get_logger("library2.integrity")
@@ -76,7 +77,6 @@ def look_at_song(conn: Any, track_id: int) -> Optional[Dict[str, Any]]:
 
     ``strangers`` are the matches to take off. ``title`` and ``duration`` are
     ``{"now", "was", "from"}``, there only when they need putting right."""
-    from core.library2.duplicate_relationship import durations_compatible
     from core.library2.native_enrich import names_another_version
     held = held_song(conn, track_id)
     if held is None or not held.title:
@@ -94,7 +94,7 @@ def look_at_song(conn: Any, track_id: int) -> Optional[Dict[str, Any]]:
             any(s["title"] == now for s in strangers) and names_another_version(held.title, now)):
         found["title"] = {"now": now, "was": held.title, "from": "file"}
 
-    if held.vouched and length and held.length and not durations_compatible(length, held.length):
+    if held.vouched and same_length(length, held.length) is False:
         found["duration"] = {"now": length, "was": held.length, "from": "file"}
     for field in ("title", "duration"):
         # somebody took this very heal back again

@@ -18,9 +18,10 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from core.library2.whose import (
-    LENGTH, OTHER, SAME, UNKNOWN, HeldAlbum, HeldSong, held_album, held_song, number, real_names,
+    OTHER, SAME, UNKNOWN, HeldAlbum, HeldSong, held_album, held_song, number, real_names,
     whose_album, whose_song,
 )
+from core.matching.recording_length import same_length
 
 #: a source is asked for the songs of this many releases per album
 ASKED = 2
@@ -155,10 +156,9 @@ class Ours:
             hit, songs = hit._replace(artists=()), [{**song, "artists": ()} for song in songs]
         return self._says(hit, songs) if songs else UNKNOWN
 
-    def _near(self, hit: Hit, apart: int = LENGTH) -> Optional[bool]:
+    def _near(self, hit: Hit) -> Optional[bool]:
         """as long as the library's song? None when one side doesn't know"""
-        held = getattr(self.held, "length", 0)
-        return abs(held - hit.length) <= apart if held and hit.length else None
+        return same_length(getattr(self.held, "length", 0), hit.length)
 
     def refuses(self, record: Any) -> bool:
         """is it somebody else's for certain? its songs have the last word, and
@@ -177,7 +177,6 @@ class Ours:
         """the closest of ``records`` that is the library's, None when there
         is none. ``fits``: the caller's own check of a title. a song with the
         code of the file needs none"""
-        from core.library2.duplicate_relationship import durations_compatible
         song = isinstance(self.held, HeldSong)
 
         def far(hit: Hit) -> tuple:
@@ -188,8 +187,7 @@ class Ours:
         for hit in sorted(map(read, records or ()), key=far):
             other = _another_version(title, hit.title)
             if hit.code not in self.codes:
-                if not fits(hit.title) or song and (other or not durations_compatible(
-                        self.held.length or None, hit.length or None)):
+                if not fits(hit.title) or song and (other or self._near(hit) is False):
                     continue
             said = self._says(hit)
             if said == SAME and (song or not other):

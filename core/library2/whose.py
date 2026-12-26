@@ -37,10 +37,10 @@ import json
 import re
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from core.matching.recording_length import SAME_RECORDING_MS, same_length
+
 SAME, OTHER, NAMED, UNKNOWN = "same", "other", "named", "unknown"
 
-#: two sources give one recording lengths this far apart at most (ms)
-LENGTH = 3000
 #: a lone title track has to be this close. its title is why the release was
 #: found, and a cover of it is often about as long
 TITLE_TRACK_LENGTH = 1000
@@ -214,11 +214,10 @@ def its_recording(song: HeldSong, title: Any, code: Any = None, length: Any = 0)
 
     a plain title for a file that names its version tells nothing either:
     MusicBrainz leaves the "(Live)" off the songs of a live album"""
-    from core.library2.duplicate_relationship import durations_compatible
     if not song.title:
         return None
-    length, title = number(length), str(title or "")
-    near = durations_compatible(length, song.length) if length and song.length else None
+    title = str(title or "")
+    near = same_length(length, song.length)
     another = _names_a_version(song, title)
     if code and code in song.codes and not (another and near is False):
         return True if near is not False else None
@@ -289,12 +288,11 @@ def _holds_the_songs(album: HeldAlbum, tracks: List[Mapping[str, Any]], *, title
         return None
     apart = [min((abs(song.length - length) for length in by_title.get(song.title_key, ())
                   if song.length and length), default=None) for song in songs]
-    fits = [(song, off) for song, off in zip(songs, apart, strict=True) if off is not None and off <= LENGTH]
+    fits = [(song, off) for song, off in zip(songs, apart, strict=True) if off is not None and off <= SAME_RECORDING_MS]
     if len(fits) * 2 >= len(songs) and (len(fits) > 1 or any(
             off <= title_track or not _title_track(song, album.title_key) for song, off in fits)):
         return True
-    in_place = sum(1 for song in songs if song.length and song.place[1] and by_place.get(song.place)
-                   and abs(song.length - by_place[song.place]) <= LENGTH)
+    in_place = sum(1 for song in songs if song.place[1] and same_length(song.length, by_place.get(song.place)))
     if in_place >= 3 and in_place * 2 >= len(songs):
         return True
     unsure = sum(1 for song, off in zip(songs, apart, strict=True) if off is None and song.title_key in by_title)
@@ -324,7 +322,7 @@ def whose_album(album: HeldAlbum, service: str, artists: Iterable[Any] = (),
         own = False if any(name for name, _id in credits) else None
     if own:
         return SAME
-    songs = _holds_the_songs(album, tracks, title_track=LENGTH if own is None else TITLE_TRACK_LENGTH)
+    songs = _holds_the_songs(album, tracks, title_track=SAME_RECORDING_MS if own is None else TITLE_TRACK_LENGTH)
     if songs:
         return SAME
     guest = _named(album.guests, credits, conn) if album.guests else own
@@ -352,8 +350,7 @@ def whose_song(song: HeldSong, service: str, artists: Iterable[Any] = (), code: 
     named = _named(song.names, credits, conn) if song.names else None
     if named:
         return SAME
-    length = number(length)
-    near = abs(length - song.length) <= LENGTH if length and song.length else None
+    near = same_length(length, song.length)
     if code and code in song.codes and near is not False:
         return SAME
     if named is None:
@@ -361,6 +358,6 @@ def whose_song(song: HeldSong, service: str, artists: Iterable[Any] = (), code: 
     return OTHER
 
 
-__all__ = ["HeldAlbum", "HeldSong", "LENGTH", "NAMED", "OTHER", "SAME", "Song", "UNKNOWN",
+__all__ = ["HeldAlbum", "HeldSong", "NAMED", "OTHER", "SAME", "Song", "UNKNOWN",
            "held_album", "held_song", "its_recording", "json_object", "number", "real_names",
            "vouches", "whose_album", "whose_song"]
