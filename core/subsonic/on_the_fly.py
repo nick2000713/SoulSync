@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from core.matching.recording_length import same_length
 from utils.logging_config import get_logger
 
 logger = get_logger("subsonic.on_the_fly")
@@ -732,8 +733,7 @@ def _best_candidate(
                 continue
             use_t = bare_t      # the live/cover check below reads this title
         if names and not any(n in where for n in names):
-            exact_length = bool(duration_ms and e.get("duration")) and \
-                abs(float(e["duration"]) - duration_ms / 1000.0) <= 2.0
+            exact_length = same_length(float(e.get("duration") or 0) * 1000, duration_ms)
             if strict_artist or not exact_length:
                 continue
         # whole words only: "live" isn't in "oliver", "cover" isn't in "discovery"
@@ -775,7 +775,7 @@ def _has_other_script(text: str) -> bool:
 
 def _other_script_title_upload(entries, want_t: str, names, duration_ms: int):
     """the song's title and its upload's in different scripts: the artist's
-    own channel and a length within 2 s of the song pin it down. a title in
+    own channel and the song's length pin it down. a title in
     another script whose upload is romanized or english (#2515), or a
     romanized title whose official upload is in its own script (#2754: the
     catalogue's "METALI!!" is "メタり！！" on BABYMETAL's channel). never a live
@@ -784,11 +784,9 @@ def _other_script_title_upload(entries, want_t: str, names, duration_ms: int):
     if not duration_ms or not names:
         return None
     ours_other = _has_other_script(want_t)
-    want_s = duration_ms / 1000.0
     fits = []
     for e in entries:
-        dur = e.get("duration")
-        if not dur or abs(float(dur) - want_s) > 2.0:
+        if not same_length(float(e.get("duration") or 0) * 1000, duration_ms):
             continue
         channel = _fold(e.get("channel") or e.get("uploader"))
         if not any(_is_artist_channel(channel, n) for n in names):
@@ -801,7 +799,7 @@ def _other_script_title_upload(entries, want_t: str, names, duration_ms: int):
         if any(w in _words(got_t) for w in _ODD_TAKES if " " not in w) \
                 or any(w in got_t for w in _ODD_TAKES if " " in w):
             continue
-        fits.append((abs(float(dur) - want_s), e))
+        fits.append((abs(float(e["duration"]) * 1000 - duration_ms), e))
     if not fits:
         return None
     if len({_fold(e.get("title")) for _d, e in fits}) > 1:
@@ -1268,7 +1266,7 @@ def primary_twin(row: Dict[str, Any], *, timeout_s: float = _DEFAULT_SEARCH_TIME
         for item in search_kind(client, title, "tracks", primary, limit=20) or []:
             if not isinstance(item, dict) or fold(item.get("name") or item.get("title")) != fold(title):
                 continue
-            if abs(int(item.get("duration_ms") or 0) - length) > 2000:
+            if not same_length(item.get("duration_ms"), length):
                 continue
             album_val = item.get("album")
             album = str(album_val.get("name") or "") if isinstance(album_val, dict) else str(album_val or "")

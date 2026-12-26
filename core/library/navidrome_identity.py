@@ -135,10 +135,8 @@ def _same_recording(old, song):
     current = ' '.join(str(song.get('title') or '').casefold().split())
     if not title or title != current:
         return False
-    old_ms, new_seconds = old.get('duration'), song.get('duration')
-    if old_ms and new_seconds and abs(float(old_ms) - float(new_seconds) * 1000) > 5000:
-        return False
-    return True
+    from core.matching.recording_length import durations_compatible
+    return durations_compatible(old.get('duration'), float(song.get('duration') or 0) * 1000)
 
 
 # The catalogue is Library v2, so a Navidrome song id is not a row id: it lives

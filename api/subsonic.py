@@ -670,6 +670,7 @@ def _owned_song_by_name(ctx, title: str, artist: str, duration_ms: int = 0) -> O
     """a song you have with this title by this artist (any release), else None.
     on the title's index, then the artist checked here"""
     from core.library2.song_search import fold
+    from core.matching.recording_length import durations_compatible
     want = fold(artist)
     if not title or not want:
         return None
@@ -680,8 +681,8 @@ def _owned_song_by_name(ctx, title: str, artist: str, duration_ms: int = 0) -> O
         (title,)).fetchall()
     for tid, name, length in rows:
         # same title, a different song (an Intro on another album, #2574): the
-        # length has to agree too, within album_upgrade's same-track tolerance
-        if duration_ms and length and abs(int(length) - int(duration_ms)) > max(5000, int(duration_ms) * 0.02):
+        # length has to agree too
+        if not durations_compatible(length, duration_ms):
             continue
         if want and want in fold(name or ""):
             return int(tid)
