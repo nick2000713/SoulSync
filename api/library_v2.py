@@ -8140,6 +8140,7 @@ def register_library_v2_routes(app, *, get_database: Callable[[], Any],
         # truthful instead of being reattributed to a different entity.
         "lib2_entity_history",
         "lib2_external_id_history",
+        "lib2_field_history",
     }
 
     @_route("/api/library/v2/reset", methods=["POST"])
