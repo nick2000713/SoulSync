@@ -29,15 +29,21 @@ no. In between is ``NAMED``, for albums: it names somebody else and the songs
 can't be compared, or only a guest of the album's songs is on it. That keeps a
 new match off and never takes an old one away. ``UNKNOWN``: nothing to go by
 yet, or its songs would tell and weren't asked for.
+
+The rules are in docs/library-v2-data-flow.md, "Is this really it?".
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from core.matching.recording_length import SAME_RECORDING_MS, same_length
+from utils.logging_config import get_logger
+
+logger = get_logger("library2.whose")
 
 SAME, OTHER, NAMED, UNKNOWN = "same", "other", "named", "unknown"
 
@@ -225,6 +231,45 @@ def its_recording(song: HeldSong, title: Any, code: Any = None, length: Any = 0)
         return False if another or song.vouched else None
     from core.text.title_match import another_version
     return True if near and not another_version(song.title, title or song.title) else None
+
+
+def cached(conn: Any, question: str, about: tuple) -> List[Any]:
+    """rows of the caches of what the sources answered. a catalogue on its own
+    has none"""
+    try:
+        return conn.execute(question, about).fetchall()
+    except sqlite3.OperationalError as exc:
+        logger.debug("no answers cached: %s", exc)
+        return []
+
+
+def cached_answer(conn: Any, service: str, its_id: str) -> Dict[str, Any]:
+    """what the cache of a source's answers holds for a song's id"""
+    if service == "musicbrainz":
+        rows = cached(conn, "SELECT metadata_json FROM musicbrainz_cache WHERE entity_type='recording'"
+                            " AND musicbrainz_id=? AND metadata_json IS NOT NULL LIMIT 1", (its_id,))
+        found = json_object(rows[0][0]) if rows else {}
+        artists = [part.get("artist") for part in found.get("artist-credit") or () if isinstance(part, dict)]
+        return {"title": found.get("title"), "duration_ms": found.get("length"),
+                "artists": [{"id": one.get("id"), "name": one.get("name")} for one in artists if one]}
+    return next(({"title": title, "duration_ms": length, "isrc": isrc, "artists": [{"id": artist_id, "name": name}]}
+                 for title, length, isrc, artist_id, name in cached(
+                     conn, "SELECT name, duration_ms, isrc, artist_id, artist_name FROM metadata_cache_entities"
+                           " WHERE source=? AND entity_type='track' AND entity_id=? LIMIT 1", (service, its_id))), {})
+
+
+def answers(conn: Any, track_id: int) -> Dict[str, Any]:
+    """what each source says its match for a song is: its answer on the song
+    (``enrichment``), else the one in the cache. a match found by name leaves
+    nothing but its id on the song, and would never be looked at"""
+    from core.library2.worker_support import stored_provider_id
+    claims, ids = map(json_object, conn.execute(
+        "SELECT enrichment, external_ids FROM lib2_tracks WHERE id=?", (track_id,)).fetchone())
+    for service in {*ids, "musicbrainz"}:
+        its_id, claim = stored_provider_id(conn, "track", track_id, service), claims.get(service)
+        if its_id and not (isinstance(claim, dict) and (claim.get("title") or claim.get("duration_ms"))):
+            claims[service] = {**cached_answer(conn, service, its_id), "provider_entity_id": its_id}
+    return claims
 
 
 def _credits(artists: Iterable[Any]) -> Tuple[List[Tuple[str, str]], bool]:

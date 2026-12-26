@@ -68,60 +68,21 @@ def normalize_release_title(title: str) -> str:
     return t
 
 
-def catalog_overlap_score(owned_titles, candidate_titles, threshold: float = 0.85) -> int:
-    """How many OWNED album titles appear in the candidate's catalog (fuzzy,
-    edition-insensitive). The disambiguation signal — higher = better match."""
-    owned = {normalize_release_title(t) for t in (owned_titles or []) if t}
-    owned.discard('')
-    cand = {normalize_release_title(t) for t in (candidate_titles or []) if t}
-    cand.discard('')
-    if not owned or not cand:
-        return 0
-    score = 0
-    for o in owned:
-        if o in cand or any(SequenceMatcher(None, o, c).ratio() >= threshold for c in cand):
-            score += 1
-    return score
-
-
-def pick_artist_by_catalog(candidates, owned_titles, fetch_titles) -> tuple:
-    """Choose, among same-name candidates, the one whose catalog best overlaps the
-    OWNED albums. Returns ``(chosen, overlap_score)``.
-
-    ``candidates``   — artist objects already past the name gate (order = the
-                       worker's existing best-by-name order; candidates[0] is the
-                       current behavior's pick).
-    ``owned_titles`` — the library artist's owned album titles.
-    ``fetch_titles(candidate) -> list[str]`` — that candidate's album titles;
-                       called ONLY when disambiguation is actually needed (2+
-                       candidates and we have owned albums), so the common
-                       single-candidate path costs no extra API calls.
-
-    Falls back to candidates[0] (unchanged behavior) when there's nothing to
-    disambiguate or no candidate overlaps the owned catalog.
-    """
-    candidates = list(candidates or [])
-    if not candidates:
-        return None, 0
-    if len(candidates) == 1:
-        return candidates[0], 0
-    owned = [t for t in (owned_titles or []) if t]
-    if not owned:
-        return candidates[0], 0
-
-    best, best_score = None, 0
-    for cand in candidates:
-        try:
-            titles = fetch_titles(cand) or []
-        except Exception as exc:
-            logger.debug("catalog disambiguation: fetch_titles failed: %s", exc)
-            titles = []
-        score = catalog_overlap_score(owned, titles)
-        if score > best_score:
-            best, best_score = cand, score
-    if best is not None and best_score > 0:
-        return best, best_score
-    return candidates[0], 0  # no overlap signal → keep the best-by-name pick
+def shared_releases(owned_titles, candidate_titles, threshold: float = 0.85) -> set:
+    """the OWNED album titles that are in the candidate's catalog, normalized
+    (fuzzy, edition-insensitive; another number is another release)"""
+    owned = {normalize_release_title(t) for t in (owned_titles or []) if t} - {''}
+    cand = {normalize_release_title(t) for t in (candidate_titles or []) if t} - {''}
+    found = owned & cand
+    for title in owned - found:
+        close = SequenceMatcher(None, '', title)
+        for other in cand:
+            close.set_seq1(other)
+            if (close.real_quick_ratio() >= threshold and close.quick_ratio() >= threshold
+                    and close.ratio() >= threshold and not _numbers_name_another_release(title, other)):
+                found.add(title)
+                break
+    return found
 
 
 def release_titles(albums) -> list:
@@ -270,4 +231,59 @@ def read_enrichment_priority(service: str) -> str:
     except Exception:
         return ''
 
+
+def catalog_overlap_score(owned_titles, candidate_titles, threshold: float = 0.85) -> int:
+    """How many OWNED album titles appear in the candidate's catalog (fuzzy,
+    edition-insensitive). The disambiguation signal — higher = better match."""
+    owned = {normalize_release_title(t) for t in (owned_titles or []) if t}
+    owned.discard('')
+    cand = {normalize_release_title(t) for t in (candidate_titles or []) if t}
+    cand.discard('')
+    if not owned or not cand:
+        return 0
+    score = 0
+    for o in owned:
+        if o in cand or any(SequenceMatcher(None, o, c).ratio() >= threshold for c in cand):
+            score += 1
+    return score
+
+
+def pick_artist_by_catalog(candidates, owned_titles, fetch_titles) -> tuple:
+    """Choose, among same-name candidates, the one whose catalog best overlaps the
+    OWNED albums. Returns ``(chosen, overlap_score)``.
+
+    ``candidates``   — artist objects already past the name gate (order = the
+                       worker's existing best-by-name order; candidates[0] is the
+                       current behavior's pick).
+    ``owned_titles`` — the library artist's owned album titles.
+    ``fetch_titles(candidate) -> list[str]`` — that candidate's album titles;
+                       called ONLY when disambiguation is actually needed (2+
+                       candidates and we have owned albums), so the common
+                       single-candidate path costs no extra API calls.
+
+    Falls back to candidates[0] (unchanged behavior) when there's nothing to
+    disambiguate or no candidate overlaps the owned catalog.
+    """
+    candidates = list(candidates or [])
+    if not candidates:
+        return None, 0
+    if len(candidates) == 1:
+        return candidates[0], 0
+    owned = [t for t in (owned_titles or []) if t]
+    if not owned:
+        return candidates[0], 0
+
+    best, best_score = None, 0
+    for cand in candidates:
+        try:
+            titles = fetch_titles(cand) or []
+        except Exception as exc:
+            logger.debug("catalog disambiguation: fetch_titles failed: %s", exc)
+            titles = []
+        score = catalog_overlap_score(owned, titles)
+        if score > best_score:
+            best, best_score = cand, score
+    if best is not None and best_score > 0:
+        return best, best_score
+    return candidates[0], 0  # no overlap signal → keep the best-by-name pick
 

@@ -68,7 +68,9 @@ BACKGROUND_BASELINE = {
     "core/library2/discography.py": 6,
     # an artist only a stranger's list named (#2974) stays when somebody follows
     # them: the shared flag and every profile's rule are both read for that
-    "core/library2/hand_back.py": 1,
+    # +1: the releases only a namesake's page listed go with it, unless somebody
+    # wants them: the shared flag and every profile's rule again
+    "core/library2/hand_back.py": 2,
     "core/library2/importer.py": 3,
     "core/library2/maintenance_subjects.py": 5,
     "core/library2/mb_reconcile.py": 1,

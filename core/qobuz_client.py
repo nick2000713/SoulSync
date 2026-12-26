@@ -648,21 +648,19 @@ class QobuzClient(DownloadSourcePlugin):
 
     # ── Enrichment API Methods ──
 
-    def search_artist(self, name: str):
-        """Search for an artist by name. Returns first result as raw dict or None."""
+    def search_artists(self, name: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """The artists a search finds, Qobuz' best first, as raw dicts."""
         try:
-            data = self._api_request('artist/search', {
-                'query': name,
-                'limit': 1,
-            })
-            if data and 'artists' in data:
-                items = data['artists'].get('items', [])
-                if items:
-                    return items[0]
-            return None
+            data = self._api_request('artist/search', {'query': name, 'limit': limit}) or {}
+            return (data.get('artists') or {}).get('items') or []
         except Exception as e:
             logger.error(f"Error searching Qobuz artist: {e}")
-            return None
+            return []
+
+    def search_artist(self, name: str):
+        """Search for an artist by name. Returns first result as raw dict or None."""
+        found = self.search_artists(name, limit=1)
+        return found[0] if found else None
 
     def find_albums(self, artist: str, title: str) -> List[Dict[str, Any]]:
         """the albums Qobuz finds, its best first, as raw dicts"""

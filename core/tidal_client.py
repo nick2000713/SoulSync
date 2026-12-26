@@ -1147,47 +1147,34 @@ class TidalClient:
     # ── Enrichment API Methods ──
 
     @rate_limited
-    def search_artist(self, name: str) -> Optional[Dict]:
-        """Search for an artist by name. Returns best matching result as raw dict or None."""
+    def search_artists(self, name: str) -> List[Dict]:
+        """The artists a search finds, the closest name first, as raw dicts."""
         try:
             if not self._ensure_valid_token():
-                return None
+                return []
 
             from difflib import SequenceMatcher
 
-            data = self._search_results(name, 'artists', 'search_artist')
-            if data is not None:
-                # JSON:API format: included artists in 'artists' or nested in relationships
-                items = []
-                if 'artists' in data and isinstance(data['artists'], list):
-                    items = data['artists']
-                elif 'artists' in data and 'items' in data['artists']:
-                    items = data['artists']['items']
-                elif 'included' in data:
-                    items = [r for r in data['included'] if r.get('type') == 'artists']
-                if items:
-                    # Flatten all items and pick best name match
-                    best_item = None
-                    best_score = 0.0
-                    for item in items:
-                        if 'attributes' in item and 'id' in item:
-                            flat = dict(item['attributes'])
-                            flat['id'] = item['id']
-                        else:
-                            flat = item
-                        item_name = flat.get('name', '')
-                        score = SequenceMatcher(None, name.lower(), item_name.lower()).ratio()
-                        if score > best_score:
-                            best_score = score
-                            best_item = flat
-                    return best_item
-            return None
+            data = self._search_results(name, 'artists', 'search_artist') or {}
+            # JSON:API format: included artists in 'artists' or nested in relationships
+            items = data.get('artists') or [r for r in data.get('included') or [] if r.get('type') == 'artists']
+            if isinstance(items, dict):
+                items = items.get('items') or []
+            found = [{**item['attributes'], 'id': item['id']} if 'attributes' in item and 'id' in item else item
+                     for item in items]
+            return sorted(found, reverse=True, key=lambda one: SequenceMatcher(
+                None, name.lower(), str(one.get('name') or '').lower()).ratio())
 
         except Exception as e:
             if _is_rate_limit_error(e):
                 raise  # Let rate_limited decorator handle retry
             logger.error(f"Error searching Tidal artist: {e}")
-            return None
+            return []
+
+    def search_artist(self, name: str) -> Optional[Dict]:
+        """The artist with the closest name, as a raw dict, or None."""
+        found = self.search_artists(name)
+        return found[0] if found else None
 
     def find_albums(self, artist: str, title: str) -> List[Dict[str, Any]]:
         """the albums Tidal finds, its best first, each whole and with its artists"""

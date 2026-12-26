@@ -91,6 +91,7 @@ def _keys(name: Any) -> Set[str]:
     from core.matching.script_compat import has_strong_nonlatin
     from core.text.normalize import artist_name_key, normalize_for_comparison
     text = _DISCOGS_NUMBER.sub("", str(name or "").strip())
+    text = re.sub(r"^(.+), (the)$", r"\2 \1", text, flags=re.I)  # "Beatles, The"
     decomposed = unicodedata.normalize("NFKD", artist_name_key(text))
     base = " ".join("".join(ch for ch in decomposed if not unicodedata.combining(ch)).split())
     variants = [base]

@@ -34,6 +34,8 @@ _EXPECTED_TABLES = {
     # Provider credit snapshots, linked when a guest artist joins (A04).
     "lib2_provider_credits",
     "lib2_credit_checks",
+    # which page of a source is the artist's, weighed once
+    "lib2_artist_pages",
     "lib2_catalogue_redirects", "lib2_catalogue_provider_aliases",
     # The Songs tab's search index (upstream #1906 speed): the FTS5 table with
     # its shadow tables, the dirty queue and the build/count state.
