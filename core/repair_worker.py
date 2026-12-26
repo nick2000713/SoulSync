@@ -229,6 +229,9 @@ FINDING_TYPE_META = {
                                              'tracks are downloaded again under their quality profile.')},
     'canonical_version':        {'label': 'Canonical Version', 'verb': 'Pin Version'},
     'misfiled_song_repair': {'label': 'Misfiled Song', 'verb': 'Move Song'},
+    'wrong_recording': {'label': 'Another Recording', 'verb': 'Put Right'},
+    'changed_release_facts': {'label': "Another Release's Facts", 'verb': 'Put Back'},
+    'mass_metadata_change': {'label': 'Mass Change', 'verb': 'Take Back'},
     'genre_cleanup':            {'label': 'Genre Cleanup', 'verb': 'Clean Genres'},
     'comma_artist_split':       {'label': 'Combined Artists', 'verb': 'Split Artists'},
     # Emitted, but no handler exists — the UI must show review-only, never a
@@ -289,6 +292,7 @@ JOB_CATEGORIES = {
     'library_retag': 'Tags & metadata',
     'mbid_mismatch_detector': 'Tags & metadata',
     'provider_id_check': 'Tags & metadata',
+    'metadata_integrity': 'Tags & metadata',
     'genre_cleanup': 'Tags & metadata',
     'genre_enrichment': 'Tags & metadata',
     'comma_artist_splitter': 'Tags & metadata',
@@ -4830,6 +4834,9 @@ class RepairWorker:
             'native_duplicate_releases': self._fix_native_catalogue_duplicate,
             'canonical_version': self._fix_canonical_version,
             'misfiled_song_repair': self._fix_misfiled_song,
+            'wrong_recording': self._fix_metadata_integrity,
+            'changed_release_facts': self._fix_metadata_integrity,
+            'mass_metadata_change': self._fix_metadata_integrity,
             'genre_cleanup': self._fix_genre_cleanup,
             'genre_enrichment': self._fix_genre_enrichment,
             'comma_artist_split': self._fix_comma_artist_split,
@@ -5321,6 +5328,15 @@ class RepairWorker:
     def _fix_misfiled_song(self, entity_type, entity_id, file_path, details):
         from core.repair_jobs.misfiled_song_repair import apply_suggestion
         return apply_suggestion(self.db, self._config_manager, entity_type, entity_id, details)
+
+    def _fix_metadata_integrity(self, entity_type, entity_id, file_path, details):
+        """Heal the catalogue; the projection jobs look at the files after."""
+        from core.repair_jobs.metadata_integrity import apply
+        out = apply(self.db, entity_type, entity_id, details)
+        if out.get('tracks'):
+            out['projection'] = self.request_projection(out['tracks'], reason='Metadata Check')
+            out['message'] += _projection_note(out['projection'])
+        return out
 
     def _fix_canonical_version(self, entity_type, entity_id, file_path, details):
         """Apply an approved native edition review through the manual pin contract."""

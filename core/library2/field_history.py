@@ -329,6 +329,9 @@ def _same(one: Any, other: Any) -> bool:
     return one == other or one in (None, "") and other in (None, "")
 
 
+BEFORE_THE_JOURNAL = 0  # ``reverts`` of a value nobody wrote down when it came
+
+
 def refused(conn: Any, entity_type: str, entity_id: int, field: str, value: Any) -> bool:
     """was this very value taken back from the field? an automated writer does
     not write it again. the last word counts: a value put back since is fine"""
@@ -413,6 +416,20 @@ def revert(conn: Any, *, run_id: Optional[str] = None, change_ids: Iterable[int]
             tracks |= _tracks_of(conn, kind, entity_id)
     done["tracks"] = sorted(tracks)
     return done
+
+
+def put_right(conn: Any, kind: str, entity_id: int, field: str, value: Any) -> bool:
+    """write the right value over a wrong one that the history has no better one
+    for. does not commit. This takes the wrong value back like ``revert`` does:
+    nobody writes it again (``refused``) and it is no "before" to return to"""
+    now = conn.execute(f"SELECT {field} FROM {TABLES[kind]} WHERE id=?", (int(entity_id),)).fetchone()
+    if now is None or _same(now[0], value):
+        return False
+    brought = conn.execute(
+        "SELECT MAX(id) FROM lib2_field_history WHERE entity_type=? AND entity_id=? AND field=? AND new_value IS ?",
+        (kind, int(entity_id), field, now[0])).fetchone()[0]
+    _put_back(conn, kind, int(entity_id), field, value, [brought or BEFORE_THE_JOURNAL])
+    return True
 
 
 def _put_back(conn: Any, kind: str, entity_id: int, field: str, value: Any, reverted: List[int]) -> None:

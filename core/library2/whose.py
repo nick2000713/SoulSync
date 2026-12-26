@@ -88,7 +88,7 @@ class HeldSong(NamedTuple):
     vouched: bool = False
 
 
-def _json(raw: Any) -> Dict[str, Any]:
+def json_object(raw: Any) -> Dict[str, Any]:
     try:
         value = json.loads(raw) if isinstance(raw, str) and raw else raw
     except (TypeError, ValueError):
@@ -121,7 +121,7 @@ def _artist(conn: Any, row: Iterable[Any]) -> Tuple[List[Any], Ids]:
     artist_id, name, aliases, spotify_id, musicbrainz_id, external_ids = row
     if artist_id is None or is_various_artists_name(name):
         return [], {}
-    ids: Dict[str, set] = {str(service): {str(value)} for service, value in _json(external_ids).items() if value}
+    ids: Dict[str, set] = {str(service): {str(value)} for service, value in json_object(external_ids).items() if value}
     for service, value in (("spotify", spotify_id), ("musicbrainz", musicbrainz_id)):
         if value:
             ids.setdefault(service, set()).add(str(value))
@@ -147,7 +147,7 @@ def held_album(conn: Any, album_id: Any) -> Optional[HeldAlbum]:
             " WHERE t.album_id=? AND COALESCE(f.file_state,'active')='active' ORDER BY t.id, f.id",
             (album_id,)):
         # the file first: what the row says can be the other release's
-        tags = _json(raw)
+        tags = json_object(raw)
         songs.setdefault(int(track_id), Song(
             dedup_title_key(song), number(tags.get("duration_ms")) or number(length),
             (number(tags.get("disc_number")) or number(disc) or 1,
@@ -171,7 +171,7 @@ def held_song(conn: Any, track_id: Any) -> Optional[HeldSong]:
     track_artist, code, length, claims, title, *album = tuple(song)[:8]
     artist = tuple(song)[8:]
     names, ids = _artist(conn, artist)
-    files = [_json(raw) for (raw,) in conn.execute(
+    files = [json_object(raw) for (raw,) in conn.execute(
         "SELECT tags_json FROM lib2_track_files WHERE track_id=? AND COALESCE(file_state,'active')='active'"
         " ORDER BY COALESCE(is_primary,0) DESC, id", (track_id,))]
     names += [track_artist, *(tags.get(key) for tags in files for key in ("artist", "albumartist"))]
@@ -181,7 +181,7 @@ def held_song(conn: Any, track_id: Any) -> Optional[HeldSong]:
                     or number(length),
                     next((str(tags["title"]) for tags in files if tags.get("title")), str(title or ""))
                     if files else "", _album_words(*album))
-    return held._replace(vouched=any(vouches(held, claim) for claim in _json(claims).values()))
+    return held._replace(vouched=any(vouches(held, claim) for claim in json_object(claims).values()))
 
 
 def vouches(song: HeldSong, claim: Any) -> bool:
@@ -362,4 +362,5 @@ def whose_song(song: HeldSong, service: str, artists: Iterable[Any] = (), code: 
 
 
 __all__ = ["HeldAlbum", "HeldSong", "LENGTH", "NAMED", "OTHER", "SAME", "Song", "UNKNOWN",
-           "held_album", "held_song", "its_recording", "number", "real_names", "whose_album", "whose_song"]
+           "held_album", "held_song", "its_recording", "json_object", "number", "real_names",
+           "vouches", "whose_album", "whose_song"]
