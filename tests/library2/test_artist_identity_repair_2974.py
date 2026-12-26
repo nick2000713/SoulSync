@@ -5,6 +5,7 @@ The rows are shaped like the live ones."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from contextlib import closing
 
 import pytest
@@ -212,14 +213,21 @@ def test_a_files_tag_does_not_bring_it_back(conn):
     assert _artist_id_fits(conn, lucky, "musicbrainz", "mb-lucky")
 
 
-def test_the_general_search_takes_no_near_miss_either(conn, monkeypatch):
-    monkeypatch.setattr(NE, "_musicbrainz_artist_identity", lambda *_a: None)     # it said: nobody
+def test_the_enrich_button_takes_no_near_miss_either(conn, monkeypatch):
+    from core.musicbrainz_service import MusicBrainzService
     brenda = artist(conn, "Brenda Mayer")
-    answer = lambda name: lambda *_a: [{"id": "mb-1", "name": name, "provider": "musicbrainz"}]  # noqa: E731
-    result = NE.enrich_native_entity_for_service(conn, "artist", brenda, "musicbrainz", searcher=answer("Brendan Mayer"))
-    assert result["success"] is False and row(conn, brenda)["musicbrainz_id"] is None
-    NE.enrich_native_entity_for_service(conn, "artist", brenda, "musicbrainz", searcher=answer("Brenda Mayer"))
-    assert row(conn, brenda)["musicbrainz_id"] == "mb-1"
+
+    def enrich(name):
+        service = SimpleNamespace(
+            artists_found=lambda _name: [{"id": "mb-1", "name": name, "score": 100}],
+            answers_to=MusicBrainzService.answers_to, releases_of=lambda _mbid, _known: ([], True))
+        monkeypatch.setattr("core.musicbrainz_service.get_musicbrainz_service", lambda: service)
+        monkeypatch.setattr(NE, "refresh_native_entity_metadata", lambda *_a, **_k: None)
+        monkeypatch.setattr(NE, "default_artwork_fetcher", lambda *_a, **_k: None)
+        return NE.enrich_native_entity_for_service(conn, "artist", brenda, "musicbrainz", searcher=lambda *_a: [])
+
+    assert enrich("Brendan Mayer")["success"] is False and row(conn, brenda)["musicbrainz_id"] is None
+    assert enrich("Brenda Mayer")["success"] and row(conn, brenda)["musicbrainz_id"] == "mb-1"
 
 
 def test_the_automatic_link_takes_no_word_of_a_name_and_no_strangers_list(conn):

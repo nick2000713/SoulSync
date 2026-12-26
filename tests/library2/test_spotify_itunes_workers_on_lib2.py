@@ -299,7 +299,7 @@ class TestTheGates:
             search_artists=lambda *a, **k: [
                 SimpleNamespace(id='sp-claimed', name='Rone', image_url=None,
                                 genres=[])],
-            get_artist_albums=lambda _id: [])
+            get_artist_albums=lambda _id, **_k: [])
 
         spotify._process_artist({'type': 'artist', 'id': 1, 'name': 'Rone'})
 

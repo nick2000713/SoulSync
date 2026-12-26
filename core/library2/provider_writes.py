@@ -11,6 +11,8 @@ Backfill semantics match the legacy workers exactly: a provider's image, style o
 genre list fills an empty column and never overwrites one. Last.fm's artwork is a
 fallback, not an authority, and a worker that started overwriting a picture the
 user or a better source chose would be a regression.
+
+The rules are in docs/library-v2-data-flow.md, "What a writer stores".
 """
 
 from __future__ import annotations
@@ -94,6 +96,8 @@ def _merge_json(conn, table: str, entity_id: int, column: str,
     if isinstance(value, dict):
         bucket = current.get(key)
         bucket = dict(bucket) if isinstance(bucket, dict) else {}
+        if value.get("provider_entity_id", bucket.get("provider_entity_id")) != bucket.get("provider_entity_id"):
+            bucket = {}  # what was said of another match
         bucket.update(value)
         merged = {**current, key: bucket}
     else:
@@ -179,6 +183,10 @@ def write_provider_enrichment(
             # credits stored before this artist had the id (A04)
             from core.library2.provider_credits import materialize_artist_credits
             materialize_artist_credits(conn, entity_id)
+
+    if entity == "track" and cleaned.get("artists"):
+        from core.library2.worker_support import heard_of_artist
+        heard_of_artist(conn, entity_id, key, cleaned["artists"])
 
     from core.library2.field_history import note_source, refused
     if columns:

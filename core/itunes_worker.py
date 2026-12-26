@@ -14,22 +14,17 @@ from core import outage
 from core.item_clock import ItemClock
 from core.library2.batch_match import match_albums, match_tracks
 from core.worker_utils import (
-    artist_name_matches,
     bare_name,
     idle_backoff_seconds,
     interruptible_sleep,
-    pick_artist_by_catalog,
-    release_titles,
 )
 from core.library2.hand_back import hand_back, refused_ids
-from core.library2.ours import Ours
+from core.library2.ours import Ours, said
 from core.library2.worker_support import (
     MATCHED,
-    accept_artist_match,
     honor_stored_match,
     is_a_strangers,
-    owned_album_titles,
-    refresh_artist_by_id,
+    match_artist,
 )
 
 logger = get_logger("itunes_worker")
@@ -46,6 +41,8 @@ class iTunesWorker:
 
     iTunes _lookup() calls are NOT rate-limited, so batch operations are fast.
     Only _search() calls are rate-limited (~20/min, 3s between calls).
+
+    Which match it may take: docs/library-v2-data-flow.md, "Is this really it?".
     """
 
     # timed, for the tasks view (core/item_clock.py)
@@ -294,54 +291,9 @@ class iTunesWorker:
         artist_id = item['id']
         artist_name = item['name']
 
-        if refresh_artist_by_id(self, artist_id, artist_name, self._artist_by_id):
-            return
-
-        results = self.client.search_artists(artist_name, limit=5)
-        if not results:
-            self._mark_status('artist', artist_id, 'not_found')
-            self.stats['not_found'] += 1
-            logger.debug(f"No iTunes results for artist '{artist_name}'")
-            return
-
-        # Candidates clearing the name gate (results are source-ranked, so [0] is
-        # the legacy "first passing" pick), then disambiguate same-name artists by
-        # which one's catalog overlaps the albums this library owns.
-        gated = [a for a in results if artist_name_matches(artist_name, a.name)]
-        conn = self.db._get_connection()
-        try:
-            _owned = owned_album_titles(conn, artist_id)
-        finally:
-            conn.close()
-        chosen, _overlap = pick_artist_by_catalog(
-            gated,
-            _owned,
-            lambda a: release_titles(self.client.get_artist_albums(a.id)),
-        )
-
-        if chosen:
-            conn = self.db._get_connection()
-            try:
-                ok, reason = accept_artist_match(
-                    conn, 'itunes', chosen.id, artist_id,
-                    artist_name, chosen.name,
-                )
-            finally:
-                conn.close()
-            if ok:
-                if not self._is_itunes_id(chosen.id):
-                    logger.warning(f"Rejecting non-iTunes ID '{chosen.id}' for artist '{artist_name}'")
-                    self._mark_status('artist', artist_id, 'error')
-                    self.stats['errors'] += 1
-                    return
-                self._update_artist(artist_id, chosen)
-                self.stats['matched'] += 1
-                logger.info(f"Matched artist '{artist_name}' -> iTunes ID: {chosen.id}")
-                return
-
-        self._mark_status('artist', artist_id, 'not_found')
-        self.stats['not_found'] += 1
-        logger.debug(f"Name mismatch for artist '{artist_name}' (best: '{results[0].name}')")
+        match_artist(self, 'itunes', artist_id, artist_name, client=self.client, read=self._artist_by_id, whole=True,
+                     search=lambda name: [hit for hit in self.client.search_artists(name, limit=5) or ()
+                                          if self._is_itunes_id(hit.id)])
 
     # ── Album batch processing ─────────────────────────────────────────
 
@@ -591,11 +543,12 @@ class iTunesWorker:
         backfill = {}
         if 'explicit' in track_data:
             backfill['explicit'] = 1 if track_data['explicit'] else 0
-        self._write('track', track_id, track_data.get('id', ''), backfill=backfill)
+        self._write('track', track_id, track_data.get('id', ''), backfill=backfill,
+                    payload=said(track_data, track_data.get('id', '')))
 
     def _update_track_from_search(self, track_id: int, track_obj):
         """Store iTunes metadata for a track (from Track dataclass, individual search)"""
-        self._write('track', track_id, track_obj.id)
+        self._write('track', track_id, track_obj.id, payload=said(track_obj, track_obj.id))
 
     def _write(self, entity_type: str, entity_id: int, provider_id,
                backfill: Optional[Dict[str, Any]] = None,

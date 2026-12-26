@@ -14,21 +14,16 @@ from core import outage
 from core.item_clock import ItemClock
 from core.library2.batch_match import match_albums, match_tracks
 from core.worker_utils import (
-    ARTIST_NAME_MATCH_THRESHOLD,
     bare_name,
     interruptible_sleep,
-    pick_artist_by_catalog,
-    release_titles,
 )
 from core.library2.hand_back import hand_back, refused_ids
-from core.library2.ours import Ours
+from core.library2.ours import Ours, said
 from core.library2.worker_support import (
     MATCHED,
     honor_stored_match,
     is_a_strangers,
-    owned_album_titles,
-    provider_id_conflict,
-    refresh_artist_by_id,
+    match_artist,
 )
 
 logger = get_logger("spotify_worker")
@@ -42,6 +37,8 @@ class SpotifyWorker:
       2. get_artist_albums once per matched artist -> match all DB albums locally
       3. get_album_tracks once per matched album -> match all DB tracks locally
       4. Fallback individual search for items whose parent wasn't matched
+
+    Which match it may take: docs/library-v2-data-flow.md, "Is this really it?".
     """
 
     # timed, for the tasks view (core/item_clock.py)
@@ -466,71 +463,11 @@ class SpotifyWorker:
         artist_id = item['id']
         artist_name = item['name']
 
-        if refresh_artist_by_id(self, artist_id, artist_name, self._artist_by_id):
-            return
-
-        # allow_fallback=False: a deezer/itunes answer gets thrown away below
-        # anyway, so don't spend the request on it (#1592)
-        results = self.client.search_artists(artist_name, limit=5, allow_fallback=False)
-        if not results:
-            self._mark_status('artist', artist_id, 'not_found')
-            self.stats['not_found'] += 1
-            logger.debug(f"No Spotify results for artist '{artist_name}'")
-            return
-
-        # Candidates clearing the (stricter, artist-specific) name gate, best
-        # name-score first so [0] is the legacy "first/highest" pick.
-        scored = [
-            (self._name_similarity(artist_name, a.name), a)
-            for a in results
-        ]
-        gated = [a for score, a in sorted(scored, key=lambda s: s[0], reverse=True)
-                 if score >= ARTIST_NAME_MATCH_THRESHOLD]
-
-        # Same-name disambiguation: when more than one "Rone" clears the gate,
-        # pick the one whose catalog overlaps the albums this library owns.
-        conn = self.db._get_connection()
-        try:
-            _owned = owned_album_titles(conn, artist_id)
-        finally:
-            conn.close()
-        best_obj, _overlap = pick_artist_by_catalog(
-            gated,
-            _owned,
-            lambda a: release_titles(self.client.get_artist_albums(a.id)),
-        )
-        best_score = self._name_similarity(artist_name, best_obj.name) if best_obj else 0
-
-        if best_obj:
-            if not self._is_spotify_id(best_obj.id):
-                logger.warning(f"Rejecting non-Spotify ID '{best_obj.id}' for artist '{artist_name}' (iTunes fallback leak)")
-                self._mark_status('artist', artist_id, 'error')
-                self.stats['errors'] += 1
-                return
-            # Don't assign a Spotify id another (differently-named) artist
-            # already holds — prevents one id smeared across artists.
-            conn = self.db._get_connection()
-            try:
-                conflict = provider_id_conflict(
-                    conn, 'spotify', best_obj.id, artist_id, artist_name)
-            finally:
-                conn.close()
-            if conflict:
-                self._mark_status('artist', artist_id, 'not_found')
-                self.stats['not_found'] += 1
-                logger.debug(
-                    f"Artist '{artist_name}' -> Spotify {best_obj.id} skipped: "
-                    f"already claimed by '{conflict}'"
-                )
-                return
-            self._update_artist(artist_id, best_obj)
-            self.stats['matched'] += 1
-            logger.info(f"Matched artist '{artist_name}' -> Spotify ID: {best_obj.id} (score: {best_score:.2f})")
-            return
-
-        self._mark_status('artist', artist_id, 'not_found')
-        self.stats['not_found'] += 1
-        logger.debug(f"Name mismatch for artist '{artist_name}' (best: '{results[0].name}')")
+        # allow_fallback=False: a deezer/itunes answer is no spotify page, so
+        # don't spend the request on it (#1592)
+        match_artist(self, 'spotify', artist_id, artist_name, client=self.client, read=self._artist_by_id, whole=True,
+                     search=lambda name: [hit for hit in self.client.search_artists(
+                         name, limit=5, allow_fallback=False) or () if self._is_spotify_id(hit.id)])
 
     # ── Album batch processing ─────────────────────────────────────────
 
@@ -813,6 +750,7 @@ class SpotifyWorker:
         if 'explicit' in track_data:
             backfill['explicit'] = 1 if track_data['explicit'] else 0
         self._write('track', track_id, track_data.get('id', ''), backfill=backfill,
+                    payload=said(track_data, track_data.get('id', '')),
                     credits=track_data.get('artists'))
 
     def _update_track_from_search(self, track_id: int, track_obj, artists=None):
@@ -821,7 +759,7 @@ class SpotifyWorker:
             # the Track dataclass keeps artist names only; the raw result it
             # came from is in the metadata cache, with the ids
             artists = self._cached_track_artists(str(track_obj.id))
-        self._write('track', track_id, track_obj.id, credits=artists)
+        self._write('track', track_id, track_obj.id, payload=said(track_obj, track_obj.id), credits=artists)
 
     # ── Artist credits (upstream 3.4.6) ────────────────────────────────
 

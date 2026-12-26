@@ -8,6 +8,8 @@ a live cut or a remix isn't the song. ``on_its_album`` finds a song on the
 release its album is matched to, and ``refuses`` doubts an id stored already.
 
 ``Ours.named`` does the same for a caller that has names and no library row.
+
+The rules are in docs/library-v2-data-flow.md, "Is this really it?".
 """
 
 from __future__ import annotations
@@ -83,6 +85,17 @@ def read(record: Any) -> Hit:
     if isinstance(code, Mapping):
         code = code.get("value") or code.get("id")
     return Hit(title, tuple(artists), plausible_isrc(code), _length(record), record)
+
+
+def said(record: Any, its_id: Any) -> Dict[str, Any]:
+    """what a source says its match for a song is, kept with the match
+    (``enrichment``): title, length, isrc and who it is by. without it nobody
+    can tell later whether it is the recording on disk"""
+    hit = read(record)
+    artists = [{"id": str(field(one, "id")), "name": str(field(one, "name"))} for one in hit.artists
+               if not isinstance(one, str) and field(one, "id") and field(one, "name")]
+    return {"provider_entity_id": str(its_id), "title": hit.title, "duration_ms": hit.length, "isrc": hit.code,
+            "artists": list({one["id"]: one for one in artists}.values())}
 
 
 def song_of(record: Any) -> Dict[str, Any]:
